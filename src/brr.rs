@@ -24,10 +24,10 @@ fn clamp(s: i32) -> i32 { s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) }
 
 fn signed(nibble: u8) -> i32 { i32::from(nibble as i8) << 28 >> 28 }
 
-pub fn decode(brr: &[u8]) -> Vec<i16> {
+pub(crate) fn decode(brr: &[u8]) -> Vec<i16> {
     let (mut p1, mut p2) = (0, 0);
     let mut pcm = Vec::with_capacity(brr.len() / BLOCK_BYTES * BLOCK);
-    for block in brr.chunks_exact(BLOCK_BYTES) {
+    for block in brr.as_chunks::<BLOCK_BYTES>().0 {
         let (shift, filter) = (block[0] >> 4, (block[0] >> 2) & 3);
         for byte in &block[1..] {
             for nibble in [byte >> 4, byte & 0xF] {
@@ -68,14 +68,14 @@ pub fn encode(pcm: &[i16], restart: Option<usize>) -> Vec<u8> {
     let blocks = pcm.len() / BLOCK;
     let (mut p1, mut p2) = (0, 0);
     let mut brr = Vec::with_capacity(blocks * BLOCK_BYTES);
-    for (i, chunk) in pcm.chunks_exact(BLOCK).enumerate() {
-        let target: [i32; BLOCK] = std::array::from_fn(|k| i32::from(chunk[k]));
+    for (i, chunk) in pcm.as_chunks::<BLOCK>().0.iter().enumerate() {
+        let target = chunk.map(i32::from);
         let fresh = i == 0 || restart == Some(i);
         let (shift, filter, nibbles, _) = fit(&target, p1, p2, if fresh { &[0] } else { &[0, 1, 2, 3] });
         let last = i + 1 == blocks;
         let flags = if last { END | if restart.is_some() { LOOP } else { 0 } } else { 0 };
         brr.push(shift << 4 | filter << 2 | flags);
-        for pair in nibbles.chunks_exact(2) { brr.push(((pair[0] as u8 & 0xF) << 4) | (pair[1] as u8 & 0xF)); }
+        for [high, low] in nibbles.as_chunks().0 { brr.push(((*high as u8 & 0xF) << 4) | (*low as u8 & 0xF)); }
         for &n in &nibbles {
             let s = clamp(expand(n, shift) + predict(filter, p1, p2));
             (p2, p1) = (p1, s);

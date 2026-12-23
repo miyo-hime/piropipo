@@ -50,7 +50,7 @@ pub const GAUSS: [i32; 512] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Adsr { pub attack: u8, pub decay: u8, pub sustain: u8, pub release: u8 }
+pub struct Adsr { pub(crate) attack: u8, pub(crate) decay: u8, pub(crate) sustain: u8, pub(crate) release: u8 }
 
 impl Adsr {
     pub fn valid(self) -> bool { self.attack <= 15 && self.decay <= 7 && self.sustain <= 7 && self.release <= 31 }
@@ -94,7 +94,7 @@ fn drain(from: u16) -> u32 {
 enum Mode { Attack, Decay, Sustain, Release, Off }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source { Sample { pcm: &'static [i16], restart: Option<usize> }, Noise }
+pub(crate) enum Source { Sample { pcm: &'static [i16], restart: Option<usize> }, Noise }
 
 impl Source {
     fn at(self, n: usize) -> i32 {
@@ -149,7 +149,7 @@ impl Voice {
                 let i = (self.phase >> 12) as usize;
                 let f = ((self.phase >> 4) & 0xFF) as usize;
                 let taps = [source.at(i), source.at(i + 1), source.at(i + 2), source.at(i + 3)];
-                let mixed = (GAUSS[255 - f] * taps[0] >> 11) + (GAUSS[511 - f] * taps[1] >> 11) + (GAUSS[256 + f] * taps[2] >> 11) + (GAUSS[f] * taps[3] >> 11);
+                let mixed = ((GAUSS[255 - f] * taps[0]) >> 11) + ((GAUSS[511 - f] * taps[1]) >> 11) + ((GAUSS[256 + f] * taps[2]) >> 11) + ((GAUSS[f] * taps[3]) >> 11);
                 self.phase += u64::from(self.pitch);
                 let len = pcm.len() as u64;
                 // a restart at or past the end plays unlooped, as `Source::at` reads it
@@ -161,7 +161,7 @@ impl Voice {
                 clamp(mixed)
             }
         };
-        let out = raw * i32::from(self.env) >> 11;
+        let out = (raw * i32::from(self.env)) >> 11;
         self.envelope();
         out
     }
@@ -176,19 +176,19 @@ impl Echo {
         self.history.rotate_right(1);
         self.history[0] = heard;
         let filtered: [i32; 2] = std::array::from_fn(|c| clamp(self.history.iter().zip(FIR).map(|(h, k)| h[c] * k).sum::<i32>() >> 7));
-        self.buffer[self.at] = std::array::from_fn(|c| clamp(input[c] + (filtered[c] * self.feedback >> 7)));
+        self.buffer[self.at] = std::array::from_fn(|c| clamp(input[c] + ((filtered[c] * self.feedback) >> 7)));
         self.at = (self.at + 1) % self.buffer.len();
-        filtered.map(|f| f * self.wet >> 7)
+        filtered.map(|f| (f * self.wet) >> 7)
     }
 }
 
 fn clamp(s: i32) -> i32 { s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) }
 
 #[derive(Debug, Clone)]
-pub struct Chip { voices: [Voice; VOICES], echo: Echo, lfsr: u16, clock: u8, noise_tick: u32 }
+pub(crate) struct Chip { voices: [Voice; VOICES], echo: Echo, lfsr: u16, clock: u8, noise_tick: u32 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Key { pub source: Source, pub adsr: Adsr, pub pitch: u16, pub volume: [i32; 2], pub echo: bool }
+pub(crate) struct Key { pub source: Source, pub adsr: Adsr, pub pitch: u16, pub volume: [i32; 2], pub echo: bool }
 
 impl Chip {
     // `delay` in 16 ms steps (0 is no echo), feedback and wet as the chip's signed 8-bit registers
@@ -237,13 +237,13 @@ impl Chip {
         for v in &mut self.voices {
             let out = v.sample(noise);
             for c in 0..2 {
-                let side = out * v.volume[c] >> 7;
+                let side = (out * v.volume[c]) >> 7;
                 main[c] += side;
                 if v.echo { send[c] += side; }
             }
         }
         let back = self.echo.step(send.map(clamp));
-        std::array::from_fn(|c| clamp((clamp(main[c]) * MASTER >> 7) + back[c]) as i16)
+        std::array::from_fn(|c| clamp(((clamp(main[c]) * MASTER) >> 7) + back[c]) as i16)
     }
 }
 

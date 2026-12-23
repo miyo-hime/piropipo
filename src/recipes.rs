@@ -1,6 +1,5 @@
 // the snes bank's recipes. every sample piro ships is made here from arithmetic alone: partials, plucked delay lines, filtered noise.
-// `cargo run --release --example bank` writes what these make into src/bank/, and a test makes them again and holds the files to
-// it byte for byte, so the samples carry the code's licence and nobody has to trust where a wav came from
+// so the samples carry the code's licence and nobody has to trust where a wav came from
 
 use crate::brr::BLOCK;
 use std::f64::consts::{PI, TAU};
@@ -110,7 +109,7 @@ pub fn body_rms<T: Copy + Into<f64>>(wave: &[T], restart: Option<usize>) -> f64 
     ((0..BODY).map(|n| at(n).powi(2)).sum::<f64>() / BODY as f64).sqrt()
 }
 
-fn breathy_lead(name: &'static str, attack: usize, cycle: usize, k: usize, list: &[(f64, f64, f64)], chiff: f64, chiff_hz: f64, seed: u64) -> Made {
+fn breathy_lead(name: &'static str, attack: usize, cycle: usize, k: usize, list: &[(f64, f64, f64)], (chiff, chiff_hz, seed): (f64, f64, u64)) -> Made {
     let f0 = RATE * k as f64 / cycle as f64;
     let hiss = noise(seed, attack, &[('b', chiff_hz, 1.2), ('l', 6_000.0, 0.7)], RATE);
     let hiss_peak = hiss.iter().fold(0.0f64, |m, s| m.max(s.abs()));
@@ -123,9 +122,9 @@ fn breathy_lead(name: &'static str, attack: usize, cycle: usize, k: usize, list:
     press(name, &wave, Some(restart), Tune::Root(f0))
 }
 
-pub fn flute() -> Made { breathy_lead("flute", 3_840, 512, 17, &[(1.0, 1.0, 0.0), (2.0, 0.30, 0.3), (3.0, 0.12, 1.1), (4.0, 0.045, 2.0), (5.0, 0.02, 0.7)], 0.35, 2_200.0, 11) }
+pub fn flute() -> Made { breathy_lead("flute", 3_840, 512, 17, &[(1.0, 1.0, 0.0), (2.0, 0.30, 0.3), (3.0, 0.12, 1.1), (4.0, 0.045, 2.0), (5.0, 0.02, 0.7)], (0.35, 2_200.0, 11)) }
 
-pub fn ocarina() -> Made { breathy_lead("ocarina", 1_920, 512, 14, &[(1.0, 1.0, 0.0), (2.0, 0.05, 0.9), (3.0, 0.035, 2.2)], 0.16, 1_500.0, 12) }
+pub fn ocarina() -> Made { breathy_lead("ocarina", 1_920, 512, 14, &[(1.0, 1.0, 0.0), (2.0, 0.05, 0.9), (3.0, 0.035, 2.2)], (0.16, 1_500.0, 12)) }
 
 // a plucked string: a delay line of `period` samples, fed back through a gentle three-tap lowpass, so it rings at exactly RATE / period
 fn plucked(name: &'static str, period: usize, seconds: f64, darkness: f64, brightness: f64, seed: u64, cycles: usize) -> Made {

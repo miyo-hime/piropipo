@@ -151,8 +151,6 @@ fn etch(stencils: &mut Stencils, plate: &mut Plate, fade: Vec<u8>) -> Option<Str
 
 pub fn pattern(song: &Song, pattern: &Pattern) -> Result<Vec<i16>, RenderError> { press(song, pattern, &mut Stencils::default()).map(|p| p.mono) }
 
-pub fn pattern_with(song: &Song, pattern: &Pattern, stencils: &mut Stencils) -> Result<Vec<i16>, RenderError> { press(song, pattern, stencils).map(|p| p.mono) }
-
 pub fn vet(song: &Song, pattern: &Pattern) -> Result<(), RenderError> {
     let card = profile::card(song.profile.as_deref()).map_err(|breach| charged("", breach))?;
     let (true, Ok(staff)) = ((1..=255).contains(&song.tempo), staff(pattern.beats, pattern.grid)) else { return Ok(()) };

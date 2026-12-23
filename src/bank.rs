@@ -1,5 +1,4 @@
-// the snes card's instruments. every sample here is what src/recipes.rs makes, brr-coded by `cargo run --release --example bank`;
-// the test at the bottom makes them all again and refuses a file that has drifted from its recipe
+// the snes card's instruments: what src/recipes.rs makes, brr-coded by `cargo run --release --example bank`
 
 use crate::brr;
 use crate::dsp::{Adsr, Source};
@@ -12,7 +11,7 @@ pub struct Sample { pub name: &'static str, pub brr: &'static [u8], pub restart:
 impl Sample {
     pub fn pcm(&'static self) -> &'static [i16] { self.pcm.get_or_init(|| brr::decode(self.brr)) }
 
-    pub fn source(&'static self) -> Source { Source::Sample { pcm: self.pcm(), restart: self.restart } }
+    pub(crate) fn source(&'static self) -> Source { Source::Sample { pcm: self.pcm(), restart: self.restart } }
 
     pub fn bytes(&self) -> usize { self.brr.len() }
 }
