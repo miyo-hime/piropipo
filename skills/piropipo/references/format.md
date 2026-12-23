@@ -264,9 +264,8 @@ errors. the nes cards refuse all three.
 
 ### the bank
 
-every sample is made by piro's own recipes (src/recipes.rs): partials, plucked delay lines,
-filtered noise. none of it comes from a game or a soundfont, and a test rebuilds each one
-and checks it byte for byte.
+every sample is made by piro's own recipes: partials, plucked delay lines, filtered noise.
+none of it comes from a game or a soundfont.
 
 | inst | plays | sounds like |
 |---|---|---|
@@ -289,8 +288,8 @@ and checks it byte for byte.
 
 - **vib** swings the cents you ask, both ways alike: the pitch register has 14 bits, far
   finer than the nes one. a depth too small to turn even that is an error naming the least
-  that would. the rates and delay read as on nes, and a delay that lasts past the key-off is
-  an error too.
+  that would. the rates round the same way as on nes. a delay that outlasts the held time
+  before the key-off is an error, since the vibrato would never start.
 - **arp** keeps the nes pacing (and check's rules for it). it moves the pitch only; the
   note is struck once.
 - **from** is a glide, not a stepped walk, on the same schedule: it lands where the nes
@@ -356,7 +355,9 @@ beyond the lint, check measures the render - these are the ears:
   transpose, its `beats` and `grid`, the source `line` of its pattern header, its start
   and end in seconds and in exact wav samples, its `lanes` (each lane header's name and
   source line, in written order), and per-bar rms/peak. on the snes rms is the mean power of
-  both channels, so panning a voice doesn't quieten it. `sounding_percent` gives each
+  both channels. a hard-panned voice still reads about 3 db lower than centered (center
+  plays through both speakers), but the measurement never loses a voice the way a
+  single-channel read would. `sounding_percent` gives each
   lane's sounding share per pattern and over the whole song. `--summary` cuts everything
   back to the headline plus warnings, in both json and `--human`, so the sections table
   goes with it.
