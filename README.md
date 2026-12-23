@@ -2,15 +2,15 @@
 
 [![honey in the wine, the official jingle as a film: a wolf runs through winter and the winter gives up first - click to watch](docs/honey-in-the-wine-film.webp)](https://www.youtube.com/watch?v=vY6AGuxM5rk)
 
-a chiptune instrument for AI agents. `piro` takes a small grid notation in and gives you 8-bit wav files out, plus enough verification that an agent can trust a sound it will never hear.
+a chiptune instrument for AI agents. `piro` takes a small grid notation in and turns it into wav files that sound like a NES or a super famicom, plus enough verification that an agent can trust a sound it will never hear.
 
 ## why this exists
 
 agents turn out to be decent little composers and terrible at classic music macro languages. in MML, a note's position is the sum of every duration before it - one wrong length early in the bar and everything after it shifts, with nothing on the page looking wrong. an agent will make exactly that mistake, confidently, every time.
 
-so the grid has one hard rule: a note's position is always written down, never derived. `2.9: A2 x16` means bar 2, slot 9, rings 16 slots. a wrong length stays a local mistake, and the checker can verify every line on its own. the full notation is in [the format reference](skills/piropipo/references/format.md), and honestly that one line is most of it. and when you'd rather not do the counting at all, write the notes in order without positions and `piro sketch` places them - the output is ordinary `.piro`, every position written, still checkable line by line.
+so the grid has one hard rule: a note's position is always written down, never derived. `2.9: A2 x16` means bar 2, slot 9, rings 16 slots. a wrong length stays a local mistake, and the checker can verify every line on its own. the full notation is in [the format reference](skills/piropipo/references/format.md), and honestly that one line is most of it. when you'd rather not do the counting at all, write the notes in order without positions and `piro sketch` places them - the output is ordinary `.piro`, every position written, still checkable line by line.
 
-the other half of the trick is constraint profiles. the default `nes` card only lets through what the actual chip could play (two pulses, a triangle with no volume knob, a noise lane). that constraint is most of the chip sound - take it away and you just get square waves.
+the other half of the trick is constraint profiles. a profile is a card describing a real chip, and the card only lets through what that chip could play; the constraint is most of the chip sound. two cards so far: the default `nes` (two pulses, a triangle with no volume knob, a noise lane), and since 0.6.0 `snes` (eight sampled voices, echo, stereo).
 
 ## the verbs
 
@@ -24,9 +24,7 @@ piro sketch song.sketch  # notes in order in, positioned .piro out
 
 everything answers in json on stdout, because the main user is a program. `--human` gets you sentences instead.
 
-the deaf-composer problem is handled in layers: `check` lints positions and chip ranges before anything renders; the stats report duration, peak, a per-bar loudness curve, each lane's activity, and a harmony advisory for sustained clashes; `--events` hands every note and written rest, sample-exact, to anything you build on top; and `roll` draws the grid (`--patterns`/`--bars` crop one section) so eyes (yours, or a vision model's) can catch what numbers miss.
-
-`piro sfx` deserves its own sentence: presets like `coin`, `jump` and `explosion` work with zero knobs, the dials are real units (Hz, ms, semitones) instead of sfxr's 0-to-1 mystery floats, and the same command gives you the same bytes every run. the flag table and preset-reshaping rules live in [sfx-mapping.md](skills/piropipo/references/sfx-mapping.md).
+the composer is deaf (well, most of them), so the rest of the toolkit is verification: lint before anything renders, loudness and activity stats, sample-exact `--events`, and `roll` for eyes (yours, or a vision model's). `piro sfx`'s dials are real units (Hz, ms, semitones) instead of sfxr's 0-to-1 mystery floats, and the same command gives the same bytes every run. the detail all lives in [the references](skills/piropipo/references/).
 
 ## getting it
 
@@ -38,13 +36,11 @@ cargo build --release
 
 one binary, `piro`. rust because the alternative was python and i'd rather not.
 
-then hand it to the musician: grab the skill at [skills/piropipo](skills/piropipo/SKILL.md) - the craft loop, the chip idioms, how to read the check reports. installing it is your agent's problem, not mine; point yours at the directory and ask it to set itself up. the references inside are the same docs humans read, so i don't have to write the same things twice.
+then hand it to the musician: grab the skill at [skills/piropipo](skills/piropipo/SKILL.md) - the craft loop, the chip idioms for both cards, how to read the check reports. installing it is your agent's problem, not mine; point yours at the directory and ask it to set itself up. the references inside are the same docs humans read, so i don't have to write the same things twice.
 
 ## status
 
-the NES is done: the grid, the five verbs, song structure (`play` blocks with pattern order, repeats and transpose), per-pattern meter (`beats 7` makes a real 7/8), all six effects riding each other where it makes sense, a `--strict` check that refuses silence nobody wrote down, and an official jingle. the notation should be mostly stable, though i reserve the right to break it while the version starts with 0.
-
-a profile is just a card, and the NES happens to be the first one. other chips may get their profiles when i'm not lazy.
+the NES is done. the SNES landed in 0.6.0. the notation should be mostly stable, though i reserve the right to break it while the version starts with 0. more eras when somebody (else) gets un-lazy.
 
 ## the jingle
 
