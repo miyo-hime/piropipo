@@ -344,7 +344,11 @@ impl Seat {
     // the snes pitch register has 14 bits, so a vibrato swings the cents it asks for, both ways alike
     fn sways(&self, pitch: u8, asked: f64) -> Result<(), Flaw> {
         let edge = if f64::from(pitch) + asked / 100.0 > f64::from(self.high) { Some(self.high) } else if f64::from(pitch) - asked / 100.0 < f64::from(self.low) { Some(self.low) } else { None };
-        edge.map_or(Ok(()), |edge| Err(Flaw::Sway { pitch, cents: asked, edge, playable: self.playable }))
+        if let Some(edge) = edge { return Err(Flaw::Sway { pitch, cents: asked, edge, playable: self.playable }); }
+        let Some(inst) = self.inst else { return Ok(()) };
+        let register = |cents: f64| inst.register(f64::from(pitch) + cents / 100.0);
+        if register(asked) != register(0.0) || register(-asked) != register(0.0) { return Ok(()); }
+        Err(Flaw::Shallow { pitch, asked, least: inst.nudge(pitch) })
     }
 }
 
@@ -423,6 +427,7 @@ pub enum Flaw {
     Sway { pitch: u8, cents: f64, edge: u8, playable: &'static str },
     Reach { offset: Option<i16>, pitch: u8, landed: i16, playable: &'static str },
     Late { frames: u8, note_ms: f64 },
+    Released { frames: u8, held_ms: f64 },
     Crammed { offsets: u64, steps: u64, fits: Option<u32> },
     Pace { rate: f64, fastest: f64, fits: Option<u32> },
     Cramped { semitones: u16, dwells: u64, fits: Option<u32> },
@@ -443,7 +448,7 @@ impl Flaw {
             Flaw::Swing { .. } | Flaw::Sway { .. } => "vibrato-out-of-range",
             Flaw::Reach { offset: Some(_), .. } => "arp-out-of-range",
             Flaw::Reach { offset: None, .. } => "slide-out-of-range",
-            Flaw::Late { .. } => "vibrato-never-starts",
+            Flaw::Late { .. } | Flaw::Released { .. } => "vibrato-never-starts",
             Flaw::Crammed { .. } => "arp-too-short",
             Flaw::Pace { .. } => "arp-rate",
             Flaw::Cramped { .. } => "slide-too-short",
@@ -471,6 +476,7 @@ impl fmt::Display for Flaw {
             Flaw::Reach { offset: Some(offset), pitch, landed, playable } => write!(f, "the arp's {offset:+} lands on {} from {}, out of range; this lane plays {playable}", named(*landed), named(*pitch)),
             Flaw::Reach { offset: None, landed, playable, .. } => write!(f, "the slide departs from {}, out of range; this lane plays {playable}", named(*landed)),
             Flaw::Late { frames, note_ms } => write!(f, "the vibrato's delay ({frames} frames, {:.0} ms) meets or outlasts the note's {note_ms:.1} ms, so it would never start; shorten the delay or lengthen the note", f64::from(*frames) * 1000.0 / 60.0),
+            Flaw::Released { frames, held_ms } => write!(f, "the vibrato's delay ({frames} frame{}, {:.0} ms) meets or outlasts the {held_ms:.1} ms this note is held before its key-off, so it would never start; shorten the delay or lengthen the note", if *frames == 1 { "" } else { "s" }, f64::from(*frames) * 1000.0 / 60.0),
             Flaw::Crammed { offsets, steps, fits: l } => write!(f, "this note fits {steps} arp step{} at about 60 a second, too few to sound all {offsets} offsets{}", if *steps == 1 { "" } else { "s" }, fits(l)),
             Flaw::Pace { rate, fastest, .. } if *fastest < 45.0 => write!(f, "the arp steps {rate:.1} times a second, outside 45 to 75 (60, give or take 25%); at this tempo and grid the fastest step is {fastest:.1} a second, so it writes no arps"),
             Flaw::Pace { rate, fits: l, .. } => write!(f, "the arp steps {rate:.1} times a second, outside 45 to 75 (60, give or take 25%){}", fits(l)),

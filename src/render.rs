@@ -169,6 +169,7 @@ pub fn vet(song: &Song, pattern: &Pattern) -> Result<(), RenderError> {
             let Some(pitch) = note.pitch else { continue };
             timing(song.tempo, staff, note.at.tick(pattern.grid) * staff.unit, note, pitch).map_err(|flaw| RenderError::Ornament { lane: lane.name.clone(), at: note.at, flaw, played: None })?;
         }
+        if card.engine == Engine::Sdsp { snes::vet(song.tempo, staff, pattern, lane, &seat)?; }
     }
     Ok(())
 }

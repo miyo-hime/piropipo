@@ -117,11 +117,20 @@ impl Instrument {
         match self.kind { Kind::Kit(kit) => kit[usize::from(pitch % 12)].as_ref(), _ => None }
     }
 
-    // the pitch register that sounds `pitch`, rounded to the chip's 14 bits; None past the register's top
-    pub fn register(&self, pitch: f64) -> Option<u16> {
+    fn ratio(&self, pitch: f64) -> Option<f64> {
         let Kind::Tone(sample) = self.kind else { return None };
         let Tune::Root(root) = sample.tune else { return None };
-        let reg = (4096.0 * 440.0 * 2f64.powf((pitch - 69.0) / 12.0) / root).round();
+        Some(4096.0 * 440.0 * 2f64.powf((pitch - 69.0) / 12.0) / root)
+    }
+
+    pub(crate) fn nudge(&self, pitch: u8) -> f64 {
+        let ratio = self.ratio(pitch.into()).unwrap_or(1.0);
+        1200.0 * ((ratio.round() + 0.5) / ratio).min(ratio / (ratio.round() - 0.5)).log2()
+    }
+
+    // the pitch register that sounds `pitch`, rounded to the chip's 14 bits; None past the register's top
+    pub fn register(&self, pitch: f64) -> Option<u16> {
+        let reg = self.ratio(pitch)?.round();
         (reg >= 1.0 && reg <= f64::from(crate::dsp::FULL_PITCH)).then_some(reg as u16)
     }
 }

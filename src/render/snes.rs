@@ -5,8 +5,8 @@
 use super::{RenderError, Silence, Staff, Tail, charged, clock_at, lattice, staff, steps, timing};
 use crate::bank::{self, Instrument, Kind};
 use crate::dsp::{Adsr, Chip, FULL_PITCH, Key, RATE, RELEASE, Source, VOICES};
-use crate::profile::{self, Flaw, SNES};
-use crate::score::{Bend, Lane, Note, Pattern, Position, Song};
+use crate::profile::{self, Flaw, SNES, Seat};
+use crate::score::{Bend, Lane, Note, Pattern, Position, Song, Vibrato};
 use std::f64::consts::TAU;
 
 // the driver rewrites pitch and volume every 16 samples, half a millisecond
@@ -81,6 +81,15 @@ fn gate(end: u64, rung: u64) -> u64 { end.saturating_sub(if rung > 2 * RELEASE {
 
 fn sample(tempo: u32, staff: Staff, units: u64) -> u64 { u64::try_from(clock_at(RATE, tempo, staff.grid, units)).unwrap_or(u64::MAX) }
 
+fn wakes(vib: &Vibrato, start: u64) -> u64 { start + (u64::from(vib.delay) * u64::from(RATE)).div_ceil(60) }
+
+impl Span<'_> {
+    fn late(&self) -> Option<Flaw> {
+        let (Some(Bend::Vibrato(vib)), Some(off)) = (&self.note.ornaments.bend, self.off) else { return None };
+        (wakes(vib, self.start) >= off).then(|| Flaw::Released { frames: vib.delay, held_ms: (off - self.start) as f64 * 1000.0 / f64::from(RATE) })
+    }
+}
+
 fn phrase<'n>(tempo: u32, staff: Staff, pattern: &Pattern, lane: &'n Lane, legato: bool, carried: Option<u64>) -> (Vec<Span<'n>>, Option<u64>) {
     let len = sample(tempo, staff, u64::from(pattern.bars) * u64::from(pattern.grid) * staff.unit);
     let mut spans: Vec<Span> = lane.notes.iter().filter(|n| n.pitch.is_some()).map(|note| {
@@ -100,6 +109,11 @@ fn phrase<'n>(tempo: u32, staff: Staff, pattern: &Pattern, lane: &'n Lane, legat
         for span in chain { span.off = (span.end >= off).then_some(if span.start < off { off } else { span.end }); }
     }
     (spans, left)
+}
+
+pub fn vet(tempo: u32, staff: Staff, pattern: &Pattern, lane: &Lane, seat: &Seat) -> Result<(), RenderError> {
+    let (spans, _) = phrase(tempo, staff, pattern, lane, seat.setup.patch.is_some_and(|p| p.legato), None);
+    spans.iter().find_map(|s| Some((s.note.at, s.late()?))).map_or(Ok(()), |(at, flaw)| Err(RenderError::Ornament { lane: lane.name.clone(), at, flaw, played: None }))
 }
 
 // every strike a pattern makes, where it keys on and off, checked note by note the way the renderer plays it
@@ -136,7 +150,7 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<Held>; VOICES]) -> Result<
             let Some(pitch) = note.pitch else { continue };
             let (first, units) = (note.at.tick(pattern.grid) * staff.unit, staff.span(note.len));
             seat.plays(note).map_err(|breach| charged(name, breach))?;
-            timing(tempo, staff, first, note, pitch).map_err(|flaw: Flaw| RenderError::Ornament { lane: name.into(), at: note.at, flaw, played: None })?;
+            timing(tempo, staff, first, note, pitch).and(span.late().map_or(Ok(()), Err)).map_err(|flaw: Flaw| RenderError::Ornament { lane: name.into(), at: note.at, flaw, played: None })?;
             let reg = i32::from(note.ornaments.vol.unwrap_or(seat.setup.volume)) * 8;
             let level = [reg * (8 - pan).min(8) / 8, reg * (8 + pan).min(8) / 8];
             let written = f64::from(pitch);
@@ -160,7 +174,7 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<Held>; VOICES]) -> Result<
             let contour = match &note.ornaments.bend {
                 _ if tone.is_none() => Contour::Still(written),
                 None => Contour::Still(written),
-                Some(Bend::Vibrato(vib)) => Contour::Shake { pitch: written, cents: vib.cents, hz: vib.hertz(), from: start + (u64::from(vib.delay) * u64::from(RATE)).div_ceil(60) },
+                Some(Bend::Vibrato(vib)) => Contour::Shake { pitch: written, cents: vib.cents, hz: vib.hertz(), from: wakes(vib, start) },
                 Some(Bend::Arpeggio(offsets)) => Contour::Steps(walk(usize::MAX).into_iter().zip(offsets.iter().cycle()).map(|(t, o)| (t, written + f64::from(*o))).collect()),
                 Some(Bend::Slide(from)) => {
                     let semitones = usize::from(pitch.abs_diff(*from));

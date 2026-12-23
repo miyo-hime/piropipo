@@ -287,8 +287,10 @@ and checks it byte for byte.
 
 ### what's different on the snes
 
-- **vib** swings the cents you ask, both ways alike: the pitch register has 14 bits, so
-  there are no ticks to round to. the rates and delay read as on nes.
+- **vib** swings the cents you ask, both ways alike: the pitch register has 14 bits, far
+  finer than the nes one. a depth too small to turn even that is an error naming the least
+  that would. the rates and delay read as on nes, and a delay that lasts past the key-off is
+  an error too.
 - **arp** keeps the nes pacing (and check's rules for it). it moves the pitch only; the
   note is struck once.
 - **from** is a glide, not a stepped walk, on the same schedule: it lands where the nes
