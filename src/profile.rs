@@ -174,10 +174,24 @@ impl Card {
                 }
             }
         }
-        // the chip has one noise clock, so two noises that sound at once have to agree on it
-        for (i, &(lane, note, from, to, clock)) in clocks.iter().enumerate() {
-            let held = clocks[..i].iter().find(|&&(other, _, f, t, c)| other.name != lane.name && f < to && from < t && c != clock);
-            if let Some(&(other, held, _, _, holds)) = held { charges.push(Charge { lane, note: Some(note), breach: Breach::Clock { at: note.at, clock, lane: other.name.clone(), held: held.at, holds } }); }
+        // the chip has one noise clock, so two noises that sound at once have to agree on it. whichever is written later
+        // answers for the clash, to the first written of all it clashes with, whatever order the sweep meets them in
+        let mut sweep: Vec<usize> = (0..clocks.len()).collect();
+        sweep.sort_by_key(|&i| clocks[i].2);
+        let mut active: Vec<usize> = Vec::new();
+        let mut holders: Vec<Option<usize>> = vec![None; clocks.len()];
+        for i in sweep {
+            let (lane, _, from, _, clock) = clocks[i];
+            active.retain(|&o| clocks[o].3 > from && clocks[o].0.name != lane.name);
+            for &o in active.iter().filter(|&&o| clocks[o].4 != clock) {
+                let holder = &mut holders[i.max(o)];
+                *holder = Some(holder.map_or(i.min(o), |h| h.min(i).min(o)));
+            }
+            active.push(i);
+        }
+        for (&(lane, note, _, _, clock), holder) in clocks.iter().zip(holders) {
+            let Some((other, held, _, _, holds)) = holder.map(|h| clocks[h]) else { continue };
+            charges.push(Charge { lane, note: Some(note), breach: Breach::Clock { at: note.at, clock, lane: other.name.clone(), held: held.at, holds } });
         }
         charges
     }

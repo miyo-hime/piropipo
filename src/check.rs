@@ -1,4 +1,3 @@
-use crate::events;
 use crate::listen::{self, Detail, Remark, Take};
 use piropipo::score::{Lane, Pattern, Position, Song};
 use std::path::PathBuf;
@@ -24,7 +23,7 @@ pub fn run(args: Args, human: bool) -> Result<(), Box<dyn std::error::Error>> { 
 fn rehearse(args: Args) -> Result<(Option<PathBuf>, Take), Vec<Remark>> {
     if let Some(wanted) = args.output { return Err(vec![Remark::loose("check-writes-nothing", format!("check writes no file, so -o {} has nowhere to go; `piro track` writes the wav", wanted.display()))]); }
     let (output, mut take) = inspect(&listen::read(&args.input)?, args.strict, args.looped)?;
-    if args.events { take.strikes = Some(events::strikes(&take)); }
+    take.events = args.events;
     Ok((output, take))
 }
 

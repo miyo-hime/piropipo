@@ -1,7 +1,7 @@
 use crate::listen::{Take, round};
 use piropipo::profile::{self, DUTIES, Seat, Setup, Voice, named};
 use piropipo::render;
-use piropipo::score::{Bend, Ornaments, Position};
+use piropipo::score::{Bend, Ornaments, Position, Song};
 use serde_json::{Value, json};
 use std::ops::Range;
 
@@ -83,10 +83,15 @@ pub fn json(strikes: &[Strike]) -> Value { strikes.iter().filter_map(|s| Some(s.
 
 pub fn rests(strikes: &[Strike]) -> Value { strikes.iter().filter(|s| s.pitch.is_none()).map(Strike::hush).collect() }
 
-pub fn tell(strikes: &[Strike]) -> String {
-    let rests = strikes.iter().filter(|s| s.pitch.is_none()).count();
+#[cfg(test)]
+fn tell(strikes: &[Strike]) -> String { tally(strikes.iter().map(|s| s.pitch)) }
+
+pub fn count(song: &Song) -> String { tally(song.setlist.iter().filter_map(|cue| song.pattern(&cue.pattern)).flat_map(|p| &p.lanes).flat_map(|l| &l.notes).map(|n| n.pitch)) }
+
+fn tally(pitches: impl Iterator<Item = Option<u8>>) -> String {
+    let (notes, rests) = pitches.fold((0, 0), |(notes, rests), pitch| if pitch.is_some() { (notes + 1, rests) } else { (notes, rests + 1) });
     let tally = |n: usize, one: &str, many: &str| match n { 0 => format!("no {many}"), 1 => format!("1 {one}"), n => format!("{n} {many}") };
-    format!("events: {}, {}; the lists print in the json only, so drop --human to read them", tally(strikes.len() - rests, "note struck", "notes struck"), tally(rests, "rest written", "rests written"))
+    format!("events: {}, {}; the lists print in the json only, so drop --human to read them", tally(notes, "note struck", "notes struck"), tally(rests, "rest written", "rests written"))
 }
 
 fn width(register: u8) -> Option<f64> { DUTIES.get(usize::from(register)).and_then(|names| names.first()).and_then(|name| name.parse().ok()) }

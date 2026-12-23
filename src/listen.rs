@@ -1,4 +1,4 @@
-use crate::events::{self, Strike};
+use crate::events;
 use crate::harmony::{self, Rub};
 use crate::surface;
 use crate::vu::{self, Reading};
@@ -128,7 +128,7 @@ impl Stats {
 }
 
 // `samples` is what the ears measure: the one channel, or on the snes the average of both. `stereo` is what the snes really wrote
-pub struct Take { pub samples: Vec<i16>, pub stereo: Option<Vec<[i16; 2]>>, pub rate: u32, pub stats: Stats, pub warnings: Vec<Remark>, pub rubs: Vec<Rub>, pub song: Song, pub plays: Vec<Range<usize>>, pub strikes: Option<Vec<Strike>> }
+pub struct Take { pub samples: Vec<i16>, pub stereo: Option<Vec<[i16; 2]>>, pub rate: u32, pub stats: Stats, pub warnings: Vec<Remark>, pub rubs: Vec<Rub>, pub song: Song, pub plays: Vec<Range<usize>>, pub events: bool }
 
 impl Take {
     // the louder channel at every sample: what peaks and the rails are judged on
@@ -145,7 +145,7 @@ pub fn read(input: &str) -> Result<String, Vec<Remark>> {
 }
 
 #[cfg(test)]
-pub fn take(text: &str) -> Result<Take, Vec<Remark>> { take_looped(text, false) }
+pub fn take(text: &str) -> Result<Take, Vec<Remark>> { take_looped(text, false).map(|t| Take { rubs: harmony::rubs(&t.song), ..t }) }
 
 // `looped` plays the song through the chip twice and keeps the second pass, so whatever rings past the end (the snes echo, a
 // release) is already sounding at the start, the way it does when a game loops the song. the nes rings nothing past a note, so
@@ -187,7 +187,7 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
         for (mono, [l, r]) in samples.iter_mut().zip(all.iter()) { *mono = ((i32::from(*l) + i32::from(*r)) / 2) as i16; }
     }
     let chip = spend.zip(stencils.tail()).map(|(spend, tail)| Chip { spend, room, tail, looped });
-    let mut take = Take { samples, stereo, rate, stats: Stats { seconds: 0.0, peak_dbfs: None, saturated: 0, lanes, gauges: None, chip }, warnings: Vec::new(), rubs: harmony::rubs(&song), song, plays, strikes: None };
+    let mut take = Take { samples, stereo, rate, stats: Stats { seconds: 0.0, peak_dbfs: None, saturated: 0, lanes, gauges: None, chip }, warnings: Vec::new(), rubs: Vec::new(), song, plays, events: false };
     let peaks = take.peaks().into_owned();
     take.stats.seconds = round(take.samples.len() as f64 / f64::from(rate), 3);
     take.stats.peak_dbfs = peak_dbfs(&peaks);
@@ -242,15 +242,19 @@ fn chip_needs(song: &Song) -> Result<(Option<Room>, Option<Spend>), Vec<Remark>>
 pub fn answer(verb: &str, human: bool, detail: Detail, played: Result<(Option<PathBuf>, Take), Vec<Remark>>) -> Result<(), Box<dyn std::error::Error>> {
     match played {
         Ok((output, mut take)) => {
-            if detail == Detail::Everything { let gauges = vu::read_with(&take.song, &take.samples, &take.peaks(), &take.plays, take.rate); take.stats.gauges = Some(gauges); }
+            if detail == Detail::Everything {
+                let gauges = vu::read_with(&take.song, &take.samples, &take.peaks(), &take.plays, take.rate);
+                take.stats.gauges = Some(gauges);
+                take.rubs = harmony::rubs(&take.song);
+            }
             let stats = if detail == Detail::Headline { take.stats.headline() } else { take.stats.json() };
             let mut envelope = json!({ "ok": true, "verb": verb, "output": output.as_ref().map(|p| p.display().to_string()), "stats": stats, "warnings": take.warnings.iter().map(Remark::json).collect::<Vec<_>>() });
             if detail == Detail::Everything { envelope["harmony"] = harmony::json(&take.rubs); }
-            if let Some(strikes) = &take.strikes { envelope["events"] = events::json(strikes); envelope["rests"] = events::rests(strikes); }
+            if take.events && !human { let strikes = events::strikes(&take); envelope["events"] = events::json(&strikes); envelope["rests"] = events::rests(&strikes); }
             envelope["errors"] = json!([]);
             let mut told = tell(output.as_deref(), &take.stats, detail, &take.warnings);
             if detail == Detail::Everything { told = format!("{told}\n{}", harmony::tell(&take.rubs)); }
-            if let Some(strikes) = &take.strikes { told = format!("{told}\n{}", events::tell(strikes)); }
+            if take.events { told = format!("{told}\n{}", events::count(&take.song)); }
             surface::emit(human, envelope, &told);
             Ok(())
         }
