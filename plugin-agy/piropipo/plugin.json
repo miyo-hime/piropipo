@@ -1,0 +1,5 @@
+{
+  "name": "piropipo",
+  "version": "0.5.3",
+  "description": "Compose chiptune music and game sound effects as wav files with the piro CLI and its .piro track format."
+}

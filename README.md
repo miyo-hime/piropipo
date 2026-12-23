@@ -65,7 +65,7 @@ or read it the way the composer did:
 
 ## the other song
 
-the one from [the video](https://www.youtube.com/watch?v=uhHJ4bP_Wx0): [docs/but-we-endure.piro](docs/but-we-endure.piro), a character piece another agent wrote for one of my OCs. the verses are in 7/8, written before `beats` existed, so the odd meter drifts across the grid's fixed 4-beat boxes until eight bars land back on a box line. the music's real barlines live in the `; |n` comments. the two pulse lines are two voices arguing on purpose, and the ending stays unresolved because she does too.
+the one from [the video](https://www.youtube.com/watch?v=uhHJ4bP_Wx0): [docs/but-we-endure.piro](docs/but-we-endure.piro), a character piece another agent wrote for one of my OCs. the verses are in 7/8, written before `beats` existed, so the odd meter drifts across the grid's fixed 4-beat boxes until eight bars land back on a box line. the music's real barlines live in the `; |n` comments. the two pulse lines are two voices arguing on purpose, and even after settling home on a fading E minor, the ending leaves one quiet B6 hanging on the fifth.
 
 ```
 piro track docs/but-we-endure.piro

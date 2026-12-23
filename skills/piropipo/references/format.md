@@ -66,9 +66,10 @@ note. the grid is time resolution only; it has no effect on tempo.
   whichever pattern plays next. each pattern is a closed box.
 - two notes in the same lane may **not** overlap. a lane is one voice.
 - two back-to-back notes at the same pitch are **inaudible as two**: the chip has no
-  attack, so they render sample-identical to one held note. to hear a retrigger, articulate
-  it - a one-slot rest, a `vol` change, a `duty` flip, or a `fade` (effects DO restart per
-  note).
+  attack, so they render sample-identical to one held note. `piro check` flags these with
+  a `merged-notes` warning (advisory, never an error). to hear a retrigger, articulate it:
+  a one-slot rest, a `vol` change, a `duty` flip, or a `fade` on the earlier note (effects
+  DO restart per note).
 
 ## rests
 
@@ -227,9 +228,11 @@ beyond the lint, check measures the render - these are the ears:
   any octave spread) held 3/4 of a beat or longer between pitched lanes, each with its
   span, lane pair, interval, and a strong-beat tag (beats 1 and 3 in common time; only
   the downbeat in other meters, since a 7 could group 2+2+3 or 3+2+2). arps count as
-  their whole sounding chord, slides count from where they land, vibrato counts as its
-  written pitch, muted notes count as nothing. it is an advisory, never an error: a
-  deliberate clash is music, and this section cannot fail a check.
+  their whole sounding chord (a pitch class already spelled inside the other lane's arp
+  chord is skipped, since you wrote that chord on purpose), slides count from where they
+  land, vibrato counts as its written pitch, muted notes count as nothing. it is an
+  advisory, never an error: a deliberate clash is music, and this section cannot fail a
+  check.
 - **`--events`**: every note as it plays, in song order with transposes applied - pitch
   as heard (the noise lane reports its bare letter), `bar.slot` span, start and end in
   seconds AND in exact wav samples, volume and duty as the note plays them (the lane's

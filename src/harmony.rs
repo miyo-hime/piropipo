@@ -113,13 +113,20 @@ fn held(tempo: u32, pattern: &Pattern, note: &Note) -> Option<Held> {
     }
 }
 
+fn spelled(tones: &[Tone], pitch: i16) -> bool {
+    tones.iter().any(|t| t.arp && t.pitch.rem_euclid(12) == pitch.rem_euclid(12))
+}
+
 fn grind(a: &[Held], b: &[Held]) -> Vec<Overlap> {
     let mut found = Vec::new();
     let (mut i, mut j) = (0, 0);
     while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
         let (from, to) = (x.from.max(y.from), x.to.min(y.to));
         if from < to {
-            for &one in &x.tones { found.extend(y.tones.iter().filter(|other| sour(one.pitch, other.pitch).is_some()).map(|&other| Overlap { one, other, from, to })); }
+            for &one in &x.tones {
+                if spelled(&y.tones, one.pitch) { continue; }
+                found.extend(y.tones.iter().filter(|other| !spelled(&x.tones, other.pitch) && sour(one.pitch, other.pitch).is_some()).map(|&other| Overlap { one, other, from, to }));
+            }
         }
         if x.to <= y.to { i += 1; } else { j += 1; }
     }
@@ -198,6 +205,22 @@ mod tests {
         let both = heard(&duo(16, "  1.1: C4 x4 arp 0,4,7\n", "  1.1: C#4 x4 arp 0,4,7\n"));
         assert_eq!(gist(&both).len(), 4, "C-C#, E-F, G-G#, and G against C#: {:?}", gist(&both));
         assert!(both.iter().all(|r| r.arp == [true, true]));
+    }
+
+    #[test]
+    fn a_pitch_spelled_inside_the_other_lanes_arp_chord_is_not_a_rub() {
+        assert_eq!(heard(&duo(16, "  1.1: B6 x8\n", "  1.1: C5 x8 arp 0,4,7,11\n")), Vec::new(), "B is the seventh of Cmaj7");
+        assert_eq!(heard(&duo(16, "  1.1: C5 x8 arp 0,4,7,11\n", "  1.1: B6 x8\n")), Vec::new(), "same rule either lane order");
+        assert_eq!(heard(&duo(16, "  1.1: C5 x8\n", "  1.1: C4 x8 arp 0,4,7,11\n")), Vec::new(), "the root over its own maj7 arp is still the chord");
+        assert_eq!(heard(&duo(16, "  1.1: G6 x4\n", "  1.1: E5 x8 arp 0,3,7,10,14\n")), Vec::new(), "G is the minor third of Em9, not a rub against its ninth F#");
+        assert_eq!(heard(&duo(16, "  1.1: C4 x4 arp 0,4,7,11\n", "  1.1: C5 x4 arp 0,4,7,11\n")), Vec::new(), "two lanes playing the same maj7 chord don't clash with themselves");
+        assert_eq!(gist(&heard(&duo(16, "  1.1: F#6 x4\n", "  1.1: C5 x4 arp 0,4,7,11\n"))), ["F#6 C5 tritone x4", "F#6 G5 major 7th x4"], "a pitch outside the spelled chord still fires");
+    }
+
+    #[test]
+    fn but_we_endure_keeps_only_its_two_real_tritones() {
+        let rubs = heard(include_str!("../docs/but-we-endure.piro"));
+        assert_eq!(rubs.iter().map(|r| (r.pattern.as_str(), r.at, r.interval)).collect::<Vec<_>>(), [("shatter", pos(7, 5), "tritone"), ("shatter", pos(7, 13), "tritone")]);
     }
 
     #[test]

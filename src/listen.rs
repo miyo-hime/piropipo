@@ -2,7 +2,7 @@ use crate::events::{self, Strike};
 use crate::harmony::{self, Rub};
 use crate::surface;
 use crate::vu::{self, Reading};
-use piropipo::profile::{self, Breach, Charge};
+use piropipo::profile::{self, Breach, Card, Charge, Setup, Voice};
 use piropipo::render::{self, RenderError, SAMPLE_RATE, Stencils};
 use piropipo::score::{Bend, COMMON_TIME, Cue, Lane, Note, Pattern, Position, ScoreError, Song};
 use serde_json::{Value, json};
@@ -134,6 +134,7 @@ pub fn take(text: &str) -> Result<Take, Vec<Remark>> {
     if !haunted.is_empty() { return Err(haunted); }
     let stats = Stats { seconds: round(samples.len() as f64 / f64::from(SAMPLE_RATE), 3), peak_dbfs: peak_dbfs(&samples), saturated: saturated(&samples), lanes, gauges: None };
     let mut warnings: Vec<Remark> = stats.lanes.iter().filter_map(hush).collect();
+    warnings.extend(merged(&song));
     if stats.saturated > 0 { warnings.push(Remark::loose("saturation", format!("{} sample{} sit at full scale; the mix is hitting the rail and may be clipping", stats.saturated, if stats.saturated == 1 { "" } else { "s" }))); }
     Ok(Take { samples, stats, warnings, rubs: harmony::rubs(&song), song, plays, strikes: None })
 }
@@ -245,6 +246,60 @@ fn flourish(tempo: u32, pattern: &Pattern, note: &Note, shifts: &[i8]) -> Option
 
 fn hush(solo: &Solo) -> Option<Remark> {
     (solo.voiced() && !solo.sounding).then(|| Remark { code: "silent-lane", message: "this lane has notes but renders silent".to_owned(), pattern: Some(solo.pattern.clone()), lane: Some(solo.lane.clone()), at: None, line: Some(solo.line) })
+}
+
+fn merged(song: &Song) -> Vec<Remark> {
+    let Ok(card) = profile::card(song.profile.as_deref()) else { return Vec::new() };
+    let mut played: Vec<&Pattern> = Vec::new();
+    for pattern in song.setlist.iter().filter_map(|cue| song.pattern(&cue.pattern)) {
+        if !played.iter().any(|p| p.name == pattern.name) { played.push(pattern); }
+    }
+    played.into_iter().flat_map(|p| merged_in(card, p)).collect()
+}
+
+fn merged_in(card: &Card, pattern: &Pattern) -> Vec<Remark> {
+    let mut remarks = Vec::new();
+    for lane in &pattern.lanes {
+        let Ok(part) = card.part(&lane.name) else { continue };
+        let Ok(setup) = part.setup(&lane.params) else { continue };
+        let mut notes: Vec<(&Note, u8)> = lane.notes.iter().filter_map(|n| Some((n, n.pitch?))).collect();
+        notes.sort_unstable_by_key(|(n, _)| n.at.tick(pattern.grid));
+        let mut i = 0;
+        while i + 1 < notes.len() {
+            let mut j = i;
+            while let (Some(&prev), Some(&curr)) = (notes.get(j), notes.get(j + 1)) {
+                if glues(part.voice, setup, pattern.grid, prev, curr) { j += 1; } else { break; }
+            }
+            if j > i && let (Some(&(first, pitch)), Some(&(last, _))) = (notes.get(i), notes.get(j)) {
+                remarks.push(glued(pattern, lane, part.voice, first, pitch, last, j - i + 1));
+            }
+            i = j + 1;
+        }
+    }
+    remarks
+}
+
+fn glues(voice: Voice, setup: Setup, grid: u32, (prev, p1): (&Note, u8), (curr, p2): (&Note, u8)) -> bool {
+    if prev.at.tick(grid) + u64::from(prev.len) != curr.at.tick(grid) { return false; }
+    let same_pitch = if voice == Voice::Noise { p1 % 12 == p2 % 12 } else { p1 == p2 };
+    let vol = prev.ornaments.vol.unwrap_or(setup.volume);
+    same_pitch
+        && vol > 0 && vol == curr.ornaments.vol.unwrap_or(setup.volume)
+        && prev.ornaments.duty.or(setup.duty) == curr.ornaments.duty.or(setup.duty)
+        && !prev.ornaments.fade
+        && prev.ornaments.bend.is_none() && curr.ornaments.bend.is_none()
+}
+
+fn glued(pattern: &Pattern, lane: &Lane, voice: Voice, first: &Note, pitch: u8, last: &Note, count: usize) -> Remark {
+    let label = if voice == Voice::Noise { profile::named(pitch).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_owned() } else { profile::named(pitch) };
+    let kind = if voice == Voice::Noise { "hits" } else { "notes" };
+    let span = if count == 2 { format!("back-to-back {label} {kind} at {} and {}", first.at, last.at) } else { format!("{count} back-to-back {label} {kind} ({} through {})", first.at, last.rings_through(pattern.grid)) };
+    let fix = match voice {
+        Voice::Noise => "to articulate kicks or rolls, leave a rest, `fade` the earlier note, or step `vol`",
+        Voice::Pulse => "the chip holds straight through, so leave a rest, `fade` the earlier note, or change `vol` or `duty` to retrigger",
+        Voice::Triangle => "the chip holds straight through, so leave a rest between them to retrigger",
+    };
+    Remark { code: "merged-notes", message: format!("{span} merge with no attack; {fix}"), pattern: Some(pattern.name.clone()), lane: Some(lane.name.clone()), at: Some(first.at), line: Some(first.line) }
 }
 
 pub fn peak_dbfs(samples: &[i16]) -> Option<f64> {
@@ -572,5 +627,67 @@ mod tests {
         assert_eq!(after["sections"][0]["pattern"], "main");
         let deposed = tell(None, &heard.stats, Detail::Everything, &[]);
         assert!(deposed.contains("\nloudness by bar in dbfs, whole song rms -") && deposed.contains("\npattern main, lane pulse1 sounds: "), "{deposed}");
+    }
+
+    #[test]
+    fn back_to_back_same_pitch_notes_warn_and_render_identical_to_one_held_note() {
+        for (lane, split, held, label) in [
+            ("pulse1", "1.1: C4 x4\n  1.5: C4 x4", "1.1: C4 x8", "C4 notes"),
+            ("triangle", "1.1: C3 x4\n  1.5: C3 x4", "1.1: C3 x8", "C3 notes"),
+            ("noise", "1.1: C4 x1\n  1.2: C4 x1", "1.1: C4 x2", "C hits"),
+            ("noise", "1.1: C4 x1\n  1.2: C5 x1", "1.1: C4 x2", "C hits"),
+        ] {
+            let wrap = |notes: &str| format!("song \"s\" tempo 120\npattern p bars 1 grid 16\nlane {lane}\n  {notes}\n");
+            let pair = take(&wrap(split)).unwrap_or_else(|e| panic!("{lane}: {e:?}"));
+            let single = take(&wrap(held)).unwrap_or_else(|e| panic!("{lane}: {e:?}"));
+            assert_eq!(pair.samples, single.samples, "{lane} should render sample-identical");
+            let [warn] = &pair.warnings[..] else { panic!("{lane}: expected one warning, got {:?}", pair.warnings) };
+            assert_eq!((warn.code, warn.pattern.as_deref(), warn.lane.as_deref(), warn.at, warn.line), ("merged-notes", Some("p"), Some(lane), Some(pos(1, 1)), Some(4)));
+            assert!(warn.message.contains(label), "{lane}: {}", warn.message);
+            assert!(single.warnings.is_empty(), "{lane} held note should stay quiet");
+        }
+    }
+
+    #[test]
+    fn articulation_silences_the_merged_notes_warning() {
+        for (lane, notes) in [
+            ("noise", "1.1: C4 x1 fade\n  1.2: C4 x1"),
+            ("noise", "1.1: C4 x1 vol 10\n  1.2: C4 x1 vol 11"),
+            ("noise", "1.1: C4 x1\n  1.2: - x1\n  1.3: C4 x1"),
+            ("noise", "1.1: C4 x1\n  1.2: E4 x1"),
+            ("pulse1", "1.1: C4 x4 fade\n  1.5: C4 x4"),
+            ("pulse1", "1.1: C4 x4 vol 10\n  1.5: C4 x4 vol 11"),
+            ("pulse1", "1.1: C4 x4 duty 50\n  1.5: C4 x4 duty 25"),
+            ("pulse1", "1.1: C4 x4 arp 0,4,7\n  1.5: C4 x4"),
+            ("pulse1", "1.1: C4 x4\n  1.5: C4 x4 from A3"),
+            ("pulse1", "1.1: C4 x4 vib 20ct 6hz\n  1.5: C4 x4"),
+            ("pulse1", "1.1: C4 x4 vol 0\n  1.5: C4 x4 vol 0"),
+            ("triangle", "1.1: C3 x3\n  1.4: - x1\n  1.5: C3 x4"),
+        ] {
+            let heard = take(&format!("song \"s\" tempo 120\npattern p bars 1 grid 16\nlane {lane}\n  {notes}\n")).unwrap_or_else(|e| panic!("{lane} {notes}: {e:?}"));
+            let merges: Vec<&Remark> = heard.warnings.iter().filter(|w| w.code == "merged-notes").collect();
+            assert!(merges.is_empty(), "{lane} ({notes}) shouldn't warn: {merges:?}");
+        }
+    }
+
+    #[test]
+    fn a_chain_of_merged_notes_collapses_into_one_warning_and_a_fade_breaks_the_chain() {
+        let chain = take("song \"s\" tempo 120\npattern p bars 1 grid 16\nlane noise\n  1.1: B4 x1\n  1.2: B4 x1\n  1.3: B4 x1\n  1.4: B4 x1\n").unwrap();
+        let [warn] = &chain.warnings[..] else { panic!("{:?}", chain.warnings) };
+        assert_eq!(warn.code, "merged-notes");
+        assert!(warn.message.starts_with("4 back-to-back B hits (1.1 through 1.4)"), "{}", warn.message);
+        let tail_fade = take("song \"s\" tempo 120\npattern p bars 1 grid 16\nlane noise\n  1.1: E4 x1\n  1.2: E4 x1 fade\n  1.3: E4 x1\n").unwrap();
+        let [seam] = &tail_fade.warnings[..] else { panic!("{:?}", tail_fade.warnings) };
+        assert!(seam.message.starts_with("back-to-back E hits at 1.1 and 1.2"), "{}", seam.message);
+    }
+
+    #[test]
+    fn unplayed_and_vast_patterns_do_not_warn_or_walk_slots() {
+        let vast = Song::parse("song \"s\" tempo 120\npattern vast bars 4000000000 grid 255\nlane noise\n  1.1: C4 x1\n  4000000000.254: C4 x1\n  4000000000.255: C4 x1\n").unwrap();
+        let warnings = merged(&vast);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].at, Some(pos(4_000_000_000, 254)));
+        let shelved = take("song \"s\" tempo 120\npattern a bars 1 grid 4\nlane pulse1\n  1: C4 x4\npattern shelf bars 1 grid 4\nlane noise\n  1: C4 x1\n  2: C4 x1\nplay\n  a\n").unwrap();
+        assert!(shelved.warnings.is_empty(), "unplayed patterns don't emit merged-notes: {:?}", shelved.warnings);
     }
 }
