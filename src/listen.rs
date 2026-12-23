@@ -2,10 +2,11 @@ use crate::events;
 use crate::harmony::{self, Rub};
 use crate::surface;
 use crate::vu::{self, Reading};
-use piropipo::profile::{self, Card, Charge, Room, Setup, Spend, Voice};
+use piropipo::profile::{self, Card, Charge, Engine, Room, Setup, Spend, Voice};
 use piropipo::render::{self, RenderError, Stencils, Tail};
 use piropipo::score::{Bend, COMMON_TIME, Cue, Lane, Note, Pattern, Position, ScoreError, Song};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -164,10 +165,12 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
             let pattern = song.pattern(&cue.pattern).expect("the copyist refuses a play line that names no pattern");
             render::transposed(&song, pattern, cue).and_then(|moved| render::press(&song, &moved, &mut stencils)).map_err(|e| vec![misheard(e, pattern)])?;
         }
+        // what the thrown away pass heard go silent isn't in the wav
+        stencils.silences();
     }
     let (mut samples, mut stereo) = (Vec::new(), spend.as_ref().map(|_| Vec::new()));
     let mut plays = Vec::new();
-    let mut lanes = Vec::new();
+    let mut lanes: Vec<Solo> = Vec::new();
     for (i, cue) in song.setlist.iter().enumerate() {
         let pattern = song.pattern(&cue.pattern).expect("the copyist refuses a play line that names no pattern");
         let from = samples.len();
@@ -175,12 +178,15 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
         samples.extend(pressed.mono);
         if let (Some(all), Some(more)) = (stereo.as_mut(), pressed.stereo) { all.extend(more); }
         plays.push(from..samples.len());
-        if song.setlist.iter().take(i).any(|c| c.pattern == cue.pattern) { continue; }
-        let mut shifts: Vec<i8> = song.setlist.iter().filter(|c| c.pattern == cue.pattern).map(|c| c.shift).collect();
-        shifts.sort_unstable();
-        shifts.dedup();
-        for lane in &pattern.lanes { lanes.push(solo(&song, pattern, cue, lane, &shifts)?); }
+        if !song.setlist.iter().take(i).any(|c| c.pattern == cue.pattern) {
+            let mut shifts: Vec<i8> = song.setlist.iter().filter(|c| c.pattern == cue.pattern).map(|c| c.shift).collect();
+            shifts.sort_unstable();
+            shifts.dedup();
+            for lane in &pattern.lanes { lanes.push(solo(&song, pattern, cue, lane, &shifts)?); }
+        }
+        for lane in lanes.iter_mut().filter(|l| l.pattern == cue.pattern) { lane.sounding |= stencils.sounded(&lane.lane); }
     }
+    let silences = stencils.silences();
     let haunted = ghosts(&song);
     if !haunted.is_empty() { return Err(haunted); }
     if let Some(all) = stereo.as_mut().filter(|_| looped) {
@@ -196,10 +202,9 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
     take.stats.saturated = take.stereo.as_ref().map_or_else(|| saturated(&take.samples), |s| saturated(s.as_flattened()));
     let mut warnings: Vec<Remark> = take.stats.lanes.iter().filter_map(hush).collect();
     warnings.extend(merged(&take.song));
-    // the chip itself says which tied notes it played as silence; a loop plays them twice, and each is told once
-    let mut silent: Vec<&render::Silence> = Vec::new();
-    for s in stencils.silences() { if !silent.iter().any(|o| o.pattern == s.pattern && o.lane == s.lane && o.at == s.at) { silent.push(s); } }
-    warnings.extend(silent.into_iter().map(|s| Remark { code: "legato-fades", message: format!("this note is tied on without a new key-on (legato), and the {}'s envelope has faded to silence by or during it, so the chain goes quiet here; strike it again (a rest before it) or turn legato off", s.inst), pattern: Some(s.pattern.clone()), lane: Some(s.lane.to_owned()), at: Some(s.at), line: Some(s.line) }));
+    // the chip itself says which tied notes it played as silence; a repeated pattern plays them again, and each is told once
+    let mut told = HashSet::new();
+    warnings.extend(silences.iter().filter(|s| told.insert((s.pattern.as_str(), s.lane, s.at))).map(|s| Remark { code: "legato-fades", message: format!("this note is tied on without a new key-on (legato), and the {}'s envelope has faded to silence by or during it, so the chain goes quiet here; strike it again (a rest before it) or turn legato off", s.inst), pattern: Some(s.pattern.clone()), lane: Some(s.lane.to_owned()), at: Some(s.at), line: Some(s.line) }));
     if take.stats.saturated > 0 { warnings.push(Remark::loose("saturation", format!("{} sample{} sit at full scale; the mix is hitting the rail and may be clipping", take.stats.saturated, if take.stats.saturated == 1 { "" } else { "s" }))); }
     if let Some(chip) = take.stats.chip.as_ref().filter(|c| !c.looped && c.tail.ms > 0.0 && peak_dbfs(&[c.tail.peak]).is_some_and(|p| p > -40.0)) {
         warnings.push(Remark::loose("tail-cut", format!("the file ends while the chip still rings (peak {:.1} dbfs, {} more); write rests at the end to let it ring out, or render with --loop if the song loops", peak_dbfs(&[chip.tail.peak]).unwrap_or(-96.0), rung(chip.tail))));
@@ -215,10 +220,8 @@ fn onward(song: &Song, stencils: &Stencils, want: usize) -> Result<Vec<[i16; 2]>
     for cue in song.setlist.iter() {
         if ahead.len() >= want { break; }
         let pattern = song.pattern(&cue.pattern).expect("the copyist refuses a play line that names no pattern");
-        let pressed = render::transposed(song, pattern, cue).and_then(|moved| render::press(song, &moved, &mut chip)).map_err(|e| misheard(e, pattern))?;
-        ahead.extend(pressed.stereo.unwrap_or_default());
+        ahead.extend(render::transposed(song, pattern, cue).and_then(|moved| render::opening(song, &moved, &mut chip, want - ahead.len())).map_err(|e| misheard(e, pattern))?);
     }
-    ahead.truncate(want);
     Ok(ahead)
 }
 
@@ -312,24 +315,25 @@ fn indicted(pattern: &Pattern, charge: &Charge) -> Remark {
 fn solo(song: &Song, pattern: &Pattern, cue: &Cue, lane: &Lane, shifts: &[i8]) -> Result<Solo, Vec<Remark>> {
     let mut notes: Vec<Ring> = lane.notes.iter().map(|n| Ring { at: n.at, end: n.rings_through(pattern.grid), rest: n.pitch.is_none() }).collect();
     notes.sort_by_key(|r| r.at);
-    let fine = profile::card(song.profile.as_deref()).ok().and_then(|c| c.part(&lane.name).ok()).is_some_and(|p| p.voice == profile::Voice::Sample);
-    let mut flourishes: Vec<Flourish> = lane.notes.iter().filter_map(|n| flourish(song.tempo, pattern, n, shifts, fine)).collect();
+    let sampled = profile::card(song.profile.as_deref()).is_ok_and(|c| c.engine == Engine::Sdsp);
+    let mut flourishes: Vec<Flourish> = lane.notes.iter().filter_map(|n| flourish(song.tempo, pattern, n, shifts, sampled)).collect();
     flourishes.sort_by_key(|f| match f { Flourish::Vibrato { at, .. } | Flourish::Arpeggio { at, .. } => *at });
     let mut heard = Solo { pattern: pattern.name.clone(), lane: lane.name.clone(), line: lane.line, sounding: false, notes, flourishes };
-    if heard.voiced() {
+    // the snes chip says for itself what sounded, ties and all, once its plays are in
+    if heard.voiced() && !sampled {
         let alone = Pattern { name: pattern.name.clone(), lanes: vec![lane.clone()], ..*pattern };
         heard.sounding = render::transposed(song, &alone, cue).and_then(|moved| render::pattern(song, &moved)).map_err(|e| vec![misheard(e, pattern)])?.iter().any(|s| *s != 0);
     }
     Ok(heard)
 }
 
-fn flourish(tempo: u32, pattern: &Pattern, note: &Note, shifts: &[i8], fine: bool) -> Option<Flourish> {
+fn flourish(tempo: u32, pattern: &Pattern, note: &Note, shifts: &[i8], sampled: bool) -> Option<Flourish> {
     let pitch = note.pitch?;
     match note.ornaments.bend.as_ref()? {
         Bend::Vibrato(vib) => {
             let swings = shifts.iter().filter_map(|&shift| {
                 let played = u8::try_from(i16::from(pitch) + i16::from(shift)).ok()?;
-                if fine { return Some(Swing { shift, ticks: None, up: vib.cents, down: vib.cents }); }
+                if sampled { return Some(Swing { shift, ticks: None, up: vib.cents, down: vib.cents }); }
                 let ticks = profile::ticks(played, vib.cents);
                 let (up, down) = profile::swing(played, ticks);
                 Some(Swing { shift, ticks: Some(u8::try_from(ticks as u64).ok()?), up, down })

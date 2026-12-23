@@ -106,8 +106,11 @@ impl Stencils {
     // how long the chip keeps sounding after the last play, and how loud that tail starts; None on a card with no tails
     pub fn tail(&self) -> Option<Tail> { self.stage.as_ref().map(snes::tail) }
 
-    // the tied notes the chip heard go silent, in the order it heard them; none on a card with no envelopes
-    pub fn silences(&self) -> &[Silence] { self.stage.as_ref().map_or(&[], |s| s.silences()) }
+    // the tied notes the chip has heard go silent since this was last asked, in the order it heard them; none on a card with no envelopes
+    pub fn silences(&mut self) -> Vec<Silence> { self.stage.as_mut().map(snes::Stage::silences).unwrap_or_default() }
+
+    // only the snes listens: on the nes this is always false
+    pub fn sounded(&self, lane: &str) -> bool { self.stage.as_ref().is_some_and(|s| s.sounded(lane)) }
 }
 
 // a legato note the chip played as silence: its voice's envelope had faded to nothing by or during it
@@ -132,6 +135,12 @@ pub fn press(song: &Song, pattern: &Pattern, stencils: &mut Stencils) -> Result<
             Ok(Pressed { mono: stereo.iter().map(|[l, r]| ((i32::from(*l) + i32::from(*r)) / 2) as i16).collect(), stereo: Some(stereo) })
         }
     }
+}
+
+// empty on the nes, where no play runs into the next
+pub fn opening(song: &Song, pattern: &Pattern, stencils: &mut Stencils, frames: usize) -> Result<Vec<[i16; 2]>, RenderError> {
+    let card = profile::card(song.profile.as_deref()).map_err(|breach| charged("", breach))?;
+    match card.engine { Engine::Famicom => Ok(Vec::new()), Engine::Sdsp => snes::opening(song, pattern, &mut stencils.stage, frames as u64) }
 }
 
 type Plate = BTreeMap<(&'static str, usize), String>;

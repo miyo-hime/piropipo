@@ -110,10 +110,10 @@ impl Source {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Voice { source: Source, phase: u64, pitch: u16, env: u16, mode: Mode, adsr: Adsr, tick: u32, volume: [i32; 2], echo: bool }
+struct Voice { source: Source, phase: u64, pitch: u16, env: u16, mode: Mode, adsr: Adsr, tick: u32, volume: [i32; 2], echo: bool, spoke: bool }
 
 impl Default for Voice {
-    fn default() -> Self { Voice { source: Source::Noise, phase: 0, pitch: UNITY_PITCH, env: 0, mode: Mode::Off, adsr: Adsr { attack: 15, decay: 7, sustain: 7, release: 0 }, tick: 0, volume: [0; 2], echo: false } }
+    fn default() -> Self { Voice { source: Source::Noise, phase: 0, pitch: UNITY_PITCH, env: 0, mode: Mode::Off, adsr: Adsr { attack: 15, decay: 7, sustain: 7, release: 0 }, tick: 0, volume: [0; 2], echo: false, spoke: false } }
 }
 
 impl Voice {
@@ -201,7 +201,7 @@ impl Chip {
 
     pub fn key_on(&mut self, voice: usize, key: Key) {
         let Key { source, adsr, pitch, volume, echo } = key;
-        self.voices[voice] = Voice { source, phase: 0, pitch: pitch.min(FULL_PITCH), env: 0, mode: Mode::Attack, adsr, tick: 0, volume, echo };
+        self.voices[voice] = Voice { source, phase: 0, pitch: pitch.min(FULL_PITCH), env: 0, mode: Mode::Attack, adsr, tick: 0, volume, echo, spoke: false };
     }
 
     pub fn key_off(&mut self, voice: usize) {
@@ -223,6 +223,8 @@ impl Chip {
     // whose sustain has drained to nothing stays keyed on but makes no sound, and neither does one at volume 0
     pub fn sounding(&self, voice: usize) -> bool { let v = &self.voices[voice]; v.volume != [0, 0] && (v.mode == Mode::Attack || (v.rings() && v.env > 0)) }
 
+    pub fn spoke(&self, voice: usize) -> bool { self.voices[voice].spoke }
+
     pub fn level(&self, voice: usize) -> u16 { self.voices[voice].env }
 
     pub fn sample(&mut self) -> [i16; 2] {
@@ -238,8 +240,10 @@ impl Chip {
         let (mut main, mut send) = ([0; 2], [0; 2]);
         for v in &mut self.voices {
             let out = v.sample(noise);
+            v.spoke = false;
             for c in 0..2 {
                 let side = (out * v.volume[c]) >> 7;
+                v.spoke |= side != 0;
                 main[c] += side;
                 if v.echo { send[c] += side; }
             }

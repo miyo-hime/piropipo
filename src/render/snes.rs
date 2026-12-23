@@ -2,12 +2,11 @@
 // and runs them through our s-dsp at the chip's own 32 khz. arps and slides keep the nes card's step schedule, so check's pacing
 // rules and reports mean the same thing on both
 
-use super::{RenderError, Silence, Tail, charged, clock_at, lattice, staff, steps, timing};
+use super::{RenderError, Silence, Staff, Tail, charged, clock_at, lattice, staff, steps, timing};
 use crate::bank::{self, Instrument, Kind};
 use crate::dsp::{Adsr, Chip, FULL_PITCH, Key, RATE, RELEASE, Source, VOICES};
 use crate::profile::{self, Flaw, SNES};
-use crate::score::Position;
-use crate::score::{Bend, Pattern, Song};
+use crate::score::{Bend, Lane, Note, Pattern, Position, Song};
 use std::f64::consts::TAU;
 
 // the driver rewrites pitch and volume every 16 samples, half a millisecond
@@ -34,24 +33,34 @@ impl Contour {
     }
 }
 
-// `off` is None when a legato lane ties the note into the next one; `tied` when this note continues the last without a key-on
+// a pitched note on the chip's clock. `off` is None when a legato lane ties the note into the next one; `tied` when this note continues the last without a key-on
+struct Span<'n> { note: &'n Note, start: u64, end: u64, off: Option<u64>, tied: bool }
+
 struct Strike { voice: usize, at: Position, line: usize, start: u64, end: u64, off: Option<u64>, tied: bool, source: Source, adsr: Adsr, echo: bool, level: [i32; 2], fade: bool, contour: Contour, tone: Option<&'static Instrument>, fixed: u16, clock: Option<u8> }
 
-// the chip, which voices the last play left held into this one by a legato lane and on what, what each voice was last keyed on
-// with, and the tied notes the chip heard go silent
+#[derive(Debug, Clone, Copy)]
+struct Held { inst: &'static Instrument, rung: u64 }
+
+// the chip, which voices the last play left held into this one, what each voice was last keyed on with, which voices the last
+// play's own notes were heard on, and the tied notes the chip heard go silent
 #[derive(Debug, Clone)]
-pub struct Stage { chip: Chip, held: [Option<&'static Instrument>; VOICES], voices: [Hold; VOICES], silences: Vec<Silence> }
+pub struct Stage { chip: Chip, held: [Option<Held>; VOICES], voices: [Hold; VOICES], sounded: [bool; VOICES], silences: Vec<Silence> }
 
 // per voice: the noise clock it was keyed on with and where, whether its envelope has risen since, whether a tie has carried
-// it on, and whether its chain's silence is already told
+// it on, whether its chain has keyed off, and whether its chain's silence is already told
 #[derive(Debug, Clone, Copy, Default)]
-struct Hold { noise: Option<(u8, Position)>, risen: bool, tied: bool, told: bool }
+struct Hold { noise: Option<(u8, Position)>, risen: bool, tied: bool, released: bool, told: bool }
 
 impl Stage {
-    pub fn silences(&self) -> &[Silence] { &self.silences }
+    pub fn silences(&mut self) -> Vec<Silence> {
+        for hold in &mut self.voices { hold.told = false; }
+        std::mem::take(&mut self.silences)
+    }
+
+    pub fn sounded(&self, lane: &str) -> bool { SNES.parts.iter().zip(self.sounded).any(|(part, sounded)| sounded && part.name == lane) }
 }
 
-struct Plan { strikes: Vec<Strike>, holds: [Option<&'static Instrument>; VOICES], len: u64 }
+struct Plan { strikes: Vec<Strike>, holds: [Option<Held>; VOICES], len: u64 }
 
 impl Strike {
     fn pitch(&self, t: u64) -> u16 { self.tone.map_or(self.fixed, |inst| inst.register(self.contour.at(t)).unwrap_or(FULL_PITCH)) }
@@ -66,19 +75,42 @@ impl Strike {
 }
 
 // the key-off lands one release before the written end, so the release is over when the next note or the rest begins;
-// a note too short for that keys off halfway and lets its release spill
-fn gate(start: u64, end: u64) -> u64 { if end - start > 2 * RELEASE { end - RELEASE } else { start + (end - start) / 2 } }
+// a note too short for that keys off halfway and lets its release spill. a legato chain is one note here, and one carried in from the
+// last play can be due before this play starts: sample 0 belongs to the tie, so sample 1 is the soonest it can go
+fn gate(end: u64, rung: u64) -> u64 { end.saturating_sub(if rung > 2 * RELEASE { RELEASE } else { rung.div_ceil(2) }).max(1) }
+
+fn sample(tempo: u32, staff: Staff, units: u64) -> u64 { u64::try_from(clock_at(RATE, tempo, staff.grid, units)).unwrap_or(u64::MAX) }
+
+fn phrase<'n>(tempo: u32, staff: Staff, pattern: &Pattern, lane: &'n Lane, legato: bool, carried: Option<u64>) -> (Vec<Span<'n>>, Option<u64>) {
+    let len = sample(tempo, staff, u64::from(pattern.bars) * u64::from(pattern.grid) * staff.unit);
+    let mut spans: Vec<Span> = lane.notes.iter().filter(|n| n.pitch.is_some()).map(|note| {
+        let first = note.at.tick(pattern.grid) * staff.unit;
+        Span { note, start: sample(tempo, staff, first), end: sample(tempo, staff, first + staff.span(note.len)), off: None, tied: false }
+    }).collect();
+    spans.sort_by_key(|s| s.start);
+    let mut before = carried.map(|_| 0);
+    for span in &mut spans { span.tied = legato && before.replace(span.end) == Some(span.start); }
+    let mut left = None;
+    for chain in spans.chunk_by_mut(|_, next| next.tied) {
+        let (Some(&Span { start, tied, .. }), Some(&Span { end, .. })) = (chain.first(), chain.last()) else { continue };
+        let rung = end.saturating_sub(start) + carried.filter(|_| tied).unwrap_or(0);
+        if legato && end == len { left = Some(rung); continue; }
+        let off = gate(end, rung);
+        // a tie that lands after the key-off only moves the pitch the release fades on
+        for span in chain { span.off = (span.end >= off).then_some(if span.start < off { off } else { span.end }); }
+    }
+    (spans, left)
+}
 
 // every strike a pattern makes, where it keys on and off, checked note by note the way the renderer plays it
-fn plan(song: &Song, pattern: &Pattern, held: [Option<&'static Instrument>; VOICES]) -> Result<Plan, RenderError> {
+fn plan(song: &Song, pattern: &Pattern, held: [Option<Held>; VOICES]) -> Result<Plan, RenderError> {
     let card = &SNES;
     if !(1..=255).contains(&song.tempo) { return Err(RenderError::Tempo(song.tempo)); }
     let tempo = song.tempo;
     let staff = staff(pattern.beats, pattern.grid)?;
     if let Some(stray) = pattern.lanes.iter().find_map(|l| card.part(&l.name).err()) { return Err(charged("", stray)); }
-    let at = |units: u64| u64::try_from(clock_at(RATE, tempo, staff.grid, units)).unwrap_or(u64::MAX);
-    let span = u64::from(pattern.bars) * u64::from(pattern.grid) * staff.unit;
-    let len = at(span);
+    let whole = u64::from(pattern.bars) * u64::from(pattern.grid) * staff.unit;
+    let len = sample(tempo, staff, whole);
     let mut strikes: Vec<Strike> = Vec::new();
     let mut holds = [None; VOICES];
     for (voice, part) in card.parts.iter().enumerate() {
@@ -87,7 +119,6 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<&'static Instrument>; VOIC
         let seat = part.seat(&lane.params).map_err(|breach| charged(name, breach))?;
         let Some(inst) = seat.inst else { continue };
         let (pan, echo, legato) = seat.setup.patch.map_or((0, false, false), |p| (i32::from(p.pan), p.echo, p.legato));
-        let opened = strikes.len();
         let mut notes: Vec<_> = lane.notes.iter().collect();
         notes.sort_by_key(|n| n.at.tick(pattern.grid));
         let mut cursor = 0;
@@ -95,12 +126,17 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<&'static Instrument>; VOIC
             let Position { bar, slot } = note.at;
             let first = note.at.tick(pattern.grid) * staff.unit;
             let last = first + staff.span(note.len);
-            if bar == 0 || slot == 0 || slot > pattern.grid || note.len == 0 || first < cursor || last > span { return Err(RenderError::Misfit { lane: name.into(), at: note.at }); }
+            if bar == 0 || slot == 0 || slot > pattern.grid || note.len == 0 || first < cursor || last > whole { return Err(RenderError::Misfit { lane: name.into(), at: note.at }); }
             cursor = last;
+        }
+        let (spans, left) = phrase(tempo, staff, pattern, lane, legato, held[voice].filter(|h| h.inst == inst).map(|h| h.rung));
+        holds[voice] = left.map(|rung| Held { inst, rung });
+        for span in spans {
+            let Span { note, start, end, off, tied } = span;
             let Some(pitch) = note.pitch else { continue };
+            let (first, units) = (note.at.tick(pattern.grid) * staff.unit, staff.span(note.len));
             seat.plays(note).map_err(|breach| charged(name, breach))?;
             timing(tempo, staff, first, note, pitch).map_err(|flaw: Flaw| RenderError::Ornament { lane: name.into(), at: note.at, flaw, played: None })?;
-            let (start, end) = (at(first), at(last));
             let reg = i32::from(note.ornaments.vol.unwrap_or(seat.setup.volume)) * 8;
             let level = [reg * (8 - pan).min(8) / 8, reg * (8 + pan).min(8) / 8];
             let written = f64::from(pitch);
@@ -112,37 +148,27 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<&'static Instrument>; VOIC
                 }
                 Kind::Noise => {
                     let adsr = seat.adsr().unwrap_or(inst.adsr);
-                    let audible = level != [0, 0] && adsr.rises_within(gate(start, end) - start);
+                    let audible = level != [0, 0] && off.is_none_or(|off| adsr.rises_within(off - start));
                     (Source::Noise, adsr, None, 0, audible.then(|| profile::clock(pitch)))
                 }
             };
-            let walk = |units: u64| {
+            let walk = |count: usize| {
                 let grain = u64::from(lattice(staff.grid) / staff.grid);
                 let origin = first * grain;
-                steps(tempo, staff.grid, last - first).into_iter().scan(origin, |cum, len| { let from = *cum; *cum += len; Some(from) }).take(usize::try_from(units).unwrap_or(usize::MAX)).map(|u| u64::try_from(clock_at(RATE, tempo, lattice(staff.grid), u)).unwrap_or(u64::MAX)).collect::<Vec<_>>()
+                steps(tempo, staff.grid, units).into_iter().scan(origin, |cum, len| { let from = *cum; *cum += len; Some(from) }).take(count).map(|u| u64::try_from(clock_at(RATE, tempo, lattice(staff.grid), u)).unwrap_or(u64::MAX)).collect::<Vec<_>>()
             };
             let contour = match &note.ornaments.bend {
                 _ if tone.is_none() => Contour::Still(written),
                 None => Contour::Still(written),
                 Some(Bend::Vibrato(vib)) => Contour::Shake { pitch: written, cents: vib.cents, hz: vib.hertz(), from: start + (u64::from(vib.delay) * u64::from(RATE)).div_ceil(60) },
-                Some(Bend::Arpeggio(offsets)) => Contour::Steps(walk(u64::MAX).into_iter().zip(offsets.iter().cycle()).map(|(t, o)| (t, written + f64::from(*o))).collect()),
+                Some(Bend::Arpeggio(offsets)) => Contour::Steps(walk(usize::MAX).into_iter().zip(offsets.iter().cycle()).map(|(t, o)| (t, written + f64::from(*o))).collect()),
                 Some(Bend::Slide(from)) => {
-                    let semitones = u64::from(pitch.abs_diff(*from));
-                    let land = walk(semitones + 1).get(usize::try_from(semitones).unwrap_or(usize::MAX)).copied().unwrap_or(end);
+                    let semitones = usize::from(pitch.abs_diff(*from));
+                    let land = walk(semitones + 1).get(semitones).copied().unwrap_or(end);
                     Contour::Glide { from: f64::from(*from), to: written, start, land }
                 }
             };
-            // a legato note ties into one that starts the moment it ends, and the lane's first note ties back to a voice the last play left held on the same instrument
-            let tied = legato && match strikes[opened..].last_mut() {
-                Some(before) if before.end == start => { before.off = None; true }
-                Some(_) => false,
-                None => start == 0 && held[voice].is_some_and(|h| h == inst),
-            };
-            strikes.push(Strike { voice, at: note.at, line: note.line, start, end, off: Some(gate(start, end)), tied, source, adsr, echo, level, fade: note.ornaments.fade, contour, tone, fixed, clock });
-        }
-        if let Some(last) = strikes[opened..].last_mut().filter(|s| legato && s.end == len) {
-            last.off = None;
-            holds[voice] = Some(inst);
+            strikes.push(Strike { voice, at: note.at, line: note.line, start, end, off, tied, source, adsr, echo, level, fade: note.ornaments.fade, contour, tone, fixed, clock });
         }
     }
     strikes.sort_by_key(|s| (s.start, s.voice));
@@ -162,17 +188,22 @@ fn clash(chip: &Chip, voices: &[Hold; VOICES], fresh: &[bool; VOICES]) -> Result
     Ok(())
 }
 
-pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Result<Vec<[i16; 2]>, RenderError> {
+pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Result<Vec<[i16; 2]>, RenderError> { opening(song, pattern, stage, u64::MAX) }
+
+pub fn opening(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>, frames: u64) -> Result<Vec<[i16; 2]>, RenderError> {
     let room = SNES.room(song).map_err(|breach| charged("", breach))?;
     let Plan { strikes, holds, len } = plan(song, pattern, stage.as_ref().map_or([None; VOICES], |s| s.held))?;
-    let stage = stage.get_or_insert_with(|| Stage { chip: room.map_or_else(|| Chip::new(0, 0, 0), |r| Chip::new(r.delay, r.feedback, r.wet)), held: [None; VOICES], voices: [Hold::default(); VOICES], silences: Vec::new() });
+    let stage = stage.get_or_insert_with(|| Stage { chip: room.map_or_else(|| Chip::new(0, 0, 0), |r| Chip::new(r.delay, r.feedback, r.wet)), held: [None; VOICES], voices: [Hold::default(); VOICES], sounded: [false; VOICES], silences: Vec::new() });
     // a voice held from the last play that nothing here takes up is let go on this play's first sample
-    for (voice, inst) in stage.held.iter().enumerate() {
-        if inst.is_some() && !strikes.iter().any(|s| s.voice == voice && s.tied && s.start == 0) { stage.chip.key_off(voice); }
+    for (voice, held) in stage.held.iter().enumerate() {
+        if held.is_some() && !strikes.iter().any(|s| s.voice == voice && s.tied && s.start == 0) { stage.chip.key_off(voice); }
     }
     stage.held = holds;
-    let Stage { chip, voices, silences, .. } = stage;
+    stage.sounded = [false; VOICES];
+    let Stage { chip, voices, sounded, silences, .. } = stage;
+    let len = len.min(frames);
     let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    let mut struck = [false; VOICES];
     let mut live: [Option<usize>; VOICES] = [None; VOICES];
     let mut next = 0;
     for t in 0..len {
@@ -181,13 +212,14 @@ pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Resul
                 // a fade's last word is silence, written as the key-off lands so the release has nothing left to sound
                 if strike.fade { chip.volume(voice, [0, 0]); }
                 chip.key_off(voice);
+                voices[voice].released = true;
                 *slot = None;
             }
         }
         let mut fresh = [false; VOICES];
         while let Some(strike) = strikes.get(next).filter(|s| s.start == t) {
             if let Some(clock) = strike.clock { chip.noise_clock(clock); }
-            if strike.tied && chip.ringing(strike.voice) {
+            if strike.tied && (chip.ringing(strike.voice) || voices[strike.voice].released) {
                 // a tie keeps the envelope running, but the lane may have rerouted the echo or changed the envelope's rates
                 chip.route(strike.voice, strike.echo, strike.adsr);
                 chip.pitch(strike.voice, strike.pitch(t));
@@ -199,6 +231,7 @@ pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Resul
                 fresh[strike.voice] = true;
             }
             live[strike.voice] = Some(next);
+            struck[strike.voice] = true;
             next += 1;
         }
         clash(chip, voices, &fresh)?;
@@ -210,13 +243,16 @@ pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Resul
             }
             // a legato chain is one key-on: an instrument that fades while held can run out partway, and the chip hears the rest as silence
             let hold = &mut voices[voice];
-            if hold.tied && hold.risen && !hold.told && chip.level(voice) == 0 {
+            if hold.tied && hold.risen && !hold.released && !hold.told && chip.level(voice) == 0 {
                 hold.told = true;
                 silences.push(Silence { pattern: pattern.name.clone(), lane: SNES.parts[voice].name, at: strike.at, line: strike.line, inst: strike.tone.map_or("", |i| i.name) });
             }
         }
         out.push(chip.sample());
-        for (voice, hold) in voices.iter_mut().enumerate() { hold.risen |= chip.level(voice) > 0; }
+        for (voice, hold) in voices.iter_mut().enumerate() {
+            hold.risen |= chip.level(voice) > 0;
+            sounded[voice] |= struck[voice] && chip.spoke(voice);
+        }
     }
     // a fade held into the next play has run its course by the end of this one: write its silence before anything lets it go
     for (voice, slot) in live.iter().enumerate() {
@@ -403,6 +439,25 @@ mod tests {
         for quiet in [" adsr 0,7,7,0\n  200: C7 x9", " vol 0\n  200: C7 x9"] { assert_eq!(heard(quiet), alone, "{quiet}"); }
         assert!(heard("\n  1: C7 x209 vol 1 fade").is_ok(), "the last sixteenth of a vol 1 fade rounds to volume 0");
         assert!(heard("\n  200: C7 x9").is_err() && heard("\n  1: C7 x209 vol 1").is_err());
+    }
+
+    #[test]
+    fn a_chain_carried_over_the_barline_keys_off_as_one_note() {
+        let song = song("song \"s\" tempo 255 profile snes\npattern p bars 1 grid 255\nlane voice1 inst organ legato on\n  247: C4 x9\npattern q bars 1 grid 255\nlane voice1 inst organ legato on\n  1: C4 x1\n  2: E4 x3\n");
+        let mut stencils = Stencils::default();
+        crate::render::press(&song, &song.patterns[0], &mut stencils).unwrap();
+        let q = crate::render::press(&song, &song.patterns[1], &mut stencils).unwrap().stereo.unwrap();
+        let rest = 473;
+        assert!(q[rest - 60..rest].iter().any(|s| *s != [0, 0]) && q[rest..].iter().all(|s| *s == [0, 0]), "four slots are too short to release in, and the chain they end isn't");
+        assert_eq!(stencils.silences(), []);
+    }
+
+    #[test]
+    fn an_opening_is_the_first_samples_of_the_whole_play() {
+        let song = song("song \"s\" tempo 120 profile snes echo 64ms\npattern p bars 1 grid 4\nlane voice1 inst harp echo on\n  1: C4 x4\n");
+        let whole = press(&song, &song.patterns[0], &mut None).unwrap();
+        assert_eq!(opening(&song, &song.patterns[0], &mut None, 1_600).unwrap(), whole[..1_600]);
+        assert_eq!(opening(&song, &song.patterns[0], &mut None, 1 << 40).unwrap(), whole);
     }
 
     #[test]

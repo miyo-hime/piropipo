@@ -301,8 +301,9 @@ and checks it byte for byte.
   on a legato lane, two back-to-back notes at the same pitch sound as one.
 - **the release is short.** a key-off fades the voice in about 8 ms, and piro keys off one
   release before the written end, so a rest is silent from its first sample. a note under
-  16 ms keys off halfway and lets its release spill past its end, and so does a legato note
-  held over a barline that the next play doesn't take up. long tails come from the
+  16 ms keys off halfway and lets its release spill past its end. a legato chain keys off as
+  the one long note it sounds like, however short its last note is; one held over a barline
+  that the next play doesn't take up is let go there, and spills. long tails come from the
   echo or from an instrument that decays on its own (harp, bell).
 - a low note can sit up to about 1.6 cents off concert: the pitch register's last step.
 
