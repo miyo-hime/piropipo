@@ -55,6 +55,8 @@ pub struct Adsr { pub(crate) attack: u8, pub(crate) decay: u8, pub(crate) sustai
 impl Adsr {
     pub fn valid(self) -> bool { self.attack <= 15 && self.decay <= 7 && self.sustain <= 7 && self.release <= 31 }
 
+    pub(crate) fn rises_within(self, samples: u64) -> bool { samples >= u64::from(PERIODS[usize::from(self.attack) * 2 + 1]) }
+
     // seconds to full: attack rates climb by 32 a tick over 64 ticks, except the fastest, which jumps 1024 at a time
     pub fn attack_seconds(self) -> f64 {
         let rate = usize::from(self.attack) * 2 + 1;
@@ -218,8 +220,8 @@ impl Chip {
     pub fn ringing(&self, voice: usize) -> bool { self.voices[voice].rings() }
 
     // heard, or about to be: a voice just keyed on (still at zero in its attack) or one with any envelope left. a held voice
-    // whose sustain has drained to nothing stays keyed on but makes no sound
-    pub fn sounding(&self, voice: usize) -> bool { let v = &self.voices[voice]; v.mode == Mode::Attack || (v.rings() && v.env > 0) }
+    // whose sustain has drained to nothing stays keyed on but makes no sound, and neither does one at volume 0
+    pub fn sounding(&self, voice: usize) -> bool { let v = &self.voices[voice]; v.volume != [0, 0] && (v.mode == Mode::Attack || (v.rings() && v.env > 0)) }
 
     pub fn level(&self, voice: usize) -> u16 { self.voices[voice].env }
 

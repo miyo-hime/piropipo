@@ -167,7 +167,7 @@ impl Card {
             };
             charges.extend(lane.notes.iter().filter_map(|note| seat.plays(note).err().map(|breach| Charge { lane, note: Some(note), breach })));
             if seat.voice == Voice::Hiss {
-                for note in lane.notes.iter().filter(|n| seat.plays(n).is_ok()) {
+                for note in lane.notes.iter().filter(|n| n.ornaments.vol.unwrap_or(seat.setup.volume) > 0 && seat.plays(n).is_ok()) {
                     let Some(pitch) = note.pitch else { continue };
                     let from = note.at.tick(pattern.grid);
                     clocks.push((lane, note, from, from + u64::from(note.len), clock(pitch)));

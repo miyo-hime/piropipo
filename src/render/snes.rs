@@ -110,7 +110,11 @@ fn plan(song: &Song, pattern: &Pattern, held: [Option<&'static Instrument>; VOIC
                     let drum = inst.drum(pitch).ok_or_else(|| charged(name, profile::Breach::Drumless { at: note.at, pitch }))?;
                     (drum.sample.source(), seat.setup.patch.and_then(|p| p.adsr).unwrap_or(drum.adsr), None, bank::stored_register(drum.sample), None)
                 }
-                Kind::Noise => (Source::Noise, seat.adsr().unwrap_or(inst.adsr), None, 0, Some(profile::clock(pitch))),
+                Kind::Noise => {
+                    let adsr = seat.adsr().unwrap_or(inst.adsr);
+                    let audible = level != [0, 0] && adsr.rises_within(gate(start, end) - start);
+                    (Source::Noise, adsr, None, 0, audible.then(|| profile::clock(pitch)))
+                }
             };
             let walk = |units: u64| {
                 let grain = u64::from(lattice(staff.grid) / staff.grid);
@@ -389,6 +393,16 @@ mod tests {
         assert!(matches!(held, RenderError::Card { breach: profile::Breach::Clock { .. }, .. }), "one that still sounds holds it: {held}");
         let agreed = song("song \"s\" tempo 255 profile snes\npattern p bars 1 grid 255\nlane voice1 inst noise\n  1: C7 x1\nlane voice2 inst noise\n  2: C7 x1\n");
         assert!(crate::render::press(&agreed, &agreed.patterns[0], &mut Stencils::default()).is_ok());
+    }
+
+    #[test]
+    fn a_noise_too_brief_for_its_attack_or_faded_to_nothing_leaves_the_clock_alone() {
+        let duet = |first: &str| song(&format!("song \"s\" tempo 255 profile snes\npattern p bars 1 grid 255\nlane voice1 inst noise{first}\nlane voice2 inst noise\n  200: C2 x9\n"));
+        let heard = |first: &str| crate::render::press(&duet(first), &duet(first).patterns[0], &mut Stencils::default()).map(|p| p.stereo);
+        let alone = heard("");
+        for quiet in [" adsr 0,7,7,0\n  200: C7 x9", " vol 0\n  200: C7 x9"] { assert_eq!(heard(quiet), alone, "{quiet}"); }
+        assert!(heard("\n  1: C7 x209 vol 1 fade").is_ok(), "the last sixteenth of a vol 1 fade rounds to volume 0");
+        assert!(heard("\n  200: C7 x9").is_err() && heard("\n  1: C7 x209 vol 1").is_err());
     }
 
     #[test]
