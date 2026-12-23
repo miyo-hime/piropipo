@@ -226,14 +226,14 @@ pub fn press(song: &Song, pattern: &Pattern, stage: &mut Option<Stage>) -> Resul
 pub fn tail(stage: &Stage) -> Tail {
     let mut chip = stage.chip.clone();
     for voice in 0..VOICES { chip.key_off(voice); }
-    let (mut heard, mut peak) = (0, 0i16);
+    let (mut heard, mut peak, mut capped) = (0, 0i16, true);
     for i in 0..u64::from(RATE) * 10 {
         let loudest = chip.sample().iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         peak = peak.max(i16::try_from(loudest).unwrap_or(i16::MAX));
         if loudest > 33 { heard = i + 1; }
-        if i > heard + u64::from(RATE) / 2 { break; }
+        if i > heard + u64::from(RATE) / 2 { capped = false; break; }
     }
-    Tail { ms: heard as f64 * 1000.0 / f64::from(RATE), peak }
+    Tail { ms: heard as f64 * 1000.0 / f64::from(RATE), peak, capped }
 }
 
 #[cfg(test)]

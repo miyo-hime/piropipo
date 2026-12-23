@@ -101,16 +101,18 @@ impl Chip {
     fn json(&self) -> Value {
         let items: Vec<Value> = self.spend.items.iter().map(|(name, bytes)| json!({ "name": name, "bytes": bytes })).collect();
         let echo = self.room.map(|r| json!({ "delay_ms": r.ms(), "feedback_percent": r.feedback_percent(), "wet_percent": r.wet_percent() }));
-        json!({ "sound_ram": { "bytes": self.spend.total, "of": profile::ARAM, "items": items }, "echo": echo, "tail": { "ms": round(self.tail.ms, 1), "peak_dbfs": peak_dbfs(&[self.tail.peak]), "wrapped": self.looped } })
+        json!({ "sound_ram": { "bytes": self.spend.total, "of": profile::ARAM, "items": items }, "echo": echo, "tail": { "ms": round(self.tail.ms, 1), "peak_dbfs": peak_dbfs(&[self.tail.peak]), "capped": self.tail.capped, "wrapped": self.looped } })
     }
 
     fn tell(&self) -> String {
         let items: Vec<String> = self.spend.items.iter().map(|(name, bytes)| format!("{name} {:.1}", *bytes as f64 / 1024.0)).collect();
         let echo = self.room.map_or("no echo".to_owned(), |r| format!("echo {} ms, feedback {}%, wet {}%", r.ms(), r.feedback_percent(), r.wet_percent()));
-        let tail = if self.tail.ms == 0.0 { "nothing rings past the end".to_owned() } else { format!("{:.0} ms ring past the end{}", self.tail.ms, if self.looped { ", wrapped onto the start" } else { "" }) };
+        let tail = if self.tail.ms == 0.0 { "nothing rings past the end".to_owned() } else { format!("{} ring past the end{}", rung(self.tail), if self.looped { ", wrapped onto the start" } else { "" }) };
         format!("sound ram {:.1} of 64 kb ({}); {echo}; {tail}", self.spend.total as f64 / 1024.0, items.join(", "))
     }
 }
+
+fn rung(tail: Tail) -> String { format!("{}{:.0} ms", if tail.capped { "at least " } else { "" }, tail.ms) }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stats { pub seconds: f64, pub peak_dbfs: Option<f64>, pub saturated: usize, pub lanes: Vec<Solo>, pub gauges: Option<Reading>, pub chip: Option<Chip> }
@@ -186,7 +188,7 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
         seam(all, &ahead);
         for (mono, [l, r]) in samples.iter_mut().zip(all.iter()) { *mono = ((i32::from(*l) + i32::from(*r)) / 2) as i16; }
     }
-    let chip = spend.zip(stencils.tail()).map(|(spend, tail)| Chip { spend, room, tail, looped });
+    let chip = spend.map(|spend| Chip { spend, room, tail: stencils.tail().unwrap_or_default(), looped });
     let mut take = Take { samples, stereo, rate, stats: Stats { seconds: 0.0, peak_dbfs: None, saturated: 0, lanes, gauges: None, chip }, warnings: Vec::new(), rubs: Vec::new(), song, plays, events: false };
     let peaks = take.peaks().into_owned();
     take.stats.seconds = round(take.samples.len() as f64 / f64::from(rate), 3);
@@ -200,7 +202,7 @@ pub fn take_looped(text: &str, looped: bool) -> Result<Take, Vec<Remark>> {
     warnings.extend(silent.into_iter().map(|s| Remark { code: "legato-fades", message: format!("this note is tied on without a new key-on (legato), and the {}'s envelope has faded to silence by or during it, so the chain goes quiet here; strike it again (a rest before it) or turn legato off", s.inst), pattern: Some(s.pattern.clone()), lane: Some(s.lane.to_owned()), at: Some(s.at), line: Some(s.line) }));
     if take.stats.saturated > 0 { warnings.push(Remark::loose("saturation", format!("{} sample{} sit at full scale; the mix is hitting the rail and may be clipping", take.stats.saturated, if take.stats.saturated == 1 { "" } else { "s" }))); }
     if let Some(chip) = take.stats.chip.as_ref().filter(|c| !c.looped && c.tail.ms > 0.0 && peak_dbfs(&[c.tail.peak]).is_some_and(|p| p > -40.0)) {
-        warnings.push(Remark::loose("tail-cut", format!("the file ends while the chip still rings (peak {:.1} dbfs, {:.0} ms more); write rests at the end to let it ring out, or render with --loop if the song loops", peak_dbfs(&[chip.tail.peak]).unwrap_or(-96.0), chip.tail.ms)));
+        warnings.push(Remark::loose("tail-cut", format!("the file ends while the chip still rings (peak {:.1} dbfs, {} more); write rests at the end to let it ring out, or render with --loop if the song loops", peak_dbfs(&[chip.tail.peak]).unwrap_or(-96.0), rung(chip.tail))));
     }
     take.warnings = warnings;
     Ok(take)
@@ -234,7 +236,7 @@ fn seam(start: &mut [[i16; 2]], ahead: &[[i16; 2]]) {
 fn chip_needs(song: &Song) -> Result<(Option<Room>, Option<Spend>), Vec<Remark>> {
     let Ok(card) = profile::card(song.profile.as_deref()) else { return Ok((None, None)) };
     let refused = |breach: profile::Breach| vec![Remark::loose(breach.code(), breach.to_string())];
-    let room = card.room(song).map_err(refused)?;
+    let room = card.room(song).map_err(|breach| vec![Remark { line: Some(song.line), ..Remark::loose(breach.code(), breach.to_string()) }])?;
     let spend = card.spend(song, room).map_err(refused)?;
     Ok((room, spend))
 }

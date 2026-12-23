@@ -114,8 +114,8 @@ impl Stencils {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Silence { pub pattern: String, pub lane: &'static str, pub at: Position, pub line: usize, pub inst: &'static str }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Tail { pub ms: f64, pub peak: i16 }
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Tail { pub ms: f64, pub peak: i16, pub capped: bool }
 
 // a play as heard: one channel, or on the snes both, with `mono` their average so the ears keep one signal to measure
 #[derive(Debug, Clone, PartialEq)]

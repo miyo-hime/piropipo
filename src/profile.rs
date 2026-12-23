@@ -513,7 +513,7 @@ impl fmt::Display for Breach {
             Breach::Delay { value, .. } => write!(f, "echo `{value}` isn't a delay the chip has; write 16ms to 240ms in steps of 16, like `echo 160ms`"),
             Breach::Feedback(value) => write!(f, "feedback `{value}` isn't one the chip has; pick a whole percent from -100 to 100"),
             Breach::Wet(value) => write!(f, "wet `{value}` isn't one the chip has; pick a whole percent from 0 to 100"),
-            Breach::Aram { items, total } => write!(f, "the song needs {} of the chip's 64 kb of sound ram: {}; drop an instrument or a drum, or shorten the echo (each 16 ms of it costs 2 kb)", kb(*total), items.iter().map(|(name, bytes)| format!("{name} {}", kb(*bytes))).collect::<Vec<_>>().join(", ")),
+            Breach::Aram { items, total } => write!(f, "the song needs {:.1} kb of the chip's 64 kb of sound ram: {}; drop an instrument or a drum, or shorten the echo (each 16 ms of it costs 2 kb)", (total * 10).div_ceil(1024) as f64 / 10.0, items.iter().map(|(name, bytes)| format!("{name} {}", kb(*bytes))).collect::<Vec<_>>().join(", ")),
         }
     }
 }
@@ -731,7 +731,7 @@ mod tests {
         let greedy = "song \"s\" tempo 90 profile snes echo 240ms\npattern a bars 1 grid 4\nlane voice1 inst strings\n  1: C4 x4\nlane voice2 inst choir\n  1: C4 x4\nlane voice3 inst accordion\n  1: C4 x4\nlane voice4 inst bell\n  1: C4 x4\nlane voice5 inst pizz\n  1: C3 x4\nlane voice6 inst harp\n  1: C4 x4\n";
         let refused = spend(greedy).unwrap_err();
         assert_eq!(refused.code(), "aram-overflow");
-        assert!(refused.to_string().starts_with("the song needs 65.6 kb of the chip's 64 kb of sound ram: strings 6.8 kb, choir 4.5 kb, accordion 4.5 kb, bell 4.7 kb, pizz 3.7 kb, harp 3.5 kb, echo 240ms 30.0 kb, driver 8.0 kb;"), "{refused}");
+        assert!(refused.to_string().starts_with("the song needs 65.7 kb of the chip's 64 kb of sound ram: strings 6.8 kb, choir 4.5 kb, accordion 4.5 kb, bell 4.7 kb, pizz 3.7 kb, harp 3.5 kb, echo 240ms 30.0 kb, driver 8.0 kb;"), "{refused}");
     }
 
     #[test]

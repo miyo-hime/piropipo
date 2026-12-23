@@ -169,8 +169,8 @@ the rules between them:
 - every pitch an effect reaches is checked against the profile like a written note: both
   vibrato edges, every arp offset, the slide's departure. with a `play` transpose, that
   check (and the cents-to-ticks rounding) runs again for each transposed play.
-- a song holds 128 different vibratos and 128 different fades. reusing the same settings
-  is free; the 129th distinct one is an error.
+- on the nes cards a song holds 128 different vibratos and 128 different fades. reusing the
+  same settings is free; the 129th distinct one is an error. the snes has no such limit.
 
 ## the song order
 
@@ -322,7 +322,8 @@ and checks it byte for byte.
   instrument's envelope ran out partway through the chain. it names the note that goes quiet.
 
 the report grows a `chip` block: the sound ram spend, the echo, and the **tail** - how
-long the chip keeps ringing after the last sample of the file. a song that ends while the
+long the chip keeps ringing after the last sample of the file, measured for ten seconds at
+most (`capped` is true when it was still ringing then). a song that ends while the
 echo still rings loud enough to hear (a tail that peaks above -40 dbfs) gets a `tail-cut`
 warning. if the game loops it, render with
 `piro track --loop` (and `piro check --loop`): the song plays through the chip twice and

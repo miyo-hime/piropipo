@@ -1,7 +1,9 @@
-use crate::profile::{self, Breach};
+use crate::profile::{self, Breach, Engine};
 use std::fmt;
 
 const MARKS: [&str; 6] = ["vib", "arp", "from", "duty", "vol", "fade"];
+
+const SONG: [&str; 5] = ["tempo", "profile", "echo", "feedback", "wet"];
 
 const BENDS: [&str; 3] = ["vib", "arp", "from"];
 
@@ -64,7 +66,7 @@ pub struct Pattern { pub name: String, pub bars: u32, pub beats: u32, pub grid: 
 pub struct Cue { pub pattern: String, pub shift: i8, pub line: usize }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Song { pub title: String, pub tempo: u32, pub profile: Option<String>, pub echo: Vec<(String, String)>, pub patterns: Vec<Pattern>, pub setlist: Vec<Cue> }
+pub struct Song { pub line: usize, pub title: String, pub tempo: u32, pub profile: Option<String>, pub echo: Vec<(String, String)>, pub patterns: Vec<Pattern>, pub setlist: Vec<Cue> }
 
 impl Song {
     pub fn parse(text: &str) -> Result<Song, Vec<ScoreError>> {
@@ -316,9 +318,13 @@ impl Copyist {
         };
         let tokens: Vec<&str> = tail.split_whitespace().collect();
         let mut faults = Vec::new();
-        let [tempo, profile, delay, feedback, wet] = fields("song", &tokens, &["tempo", "profile", "echo", "feedback", "wet"], &mut faults);
+        let [tempo, profile, delay, feedback, wet] = fields("song", &tokens, &SONG, &mut faults);
         let tempo = required("song", "tempo", tempo, &mut faults);
-        for fault in faults { self.blame_song(line, fault); }
+        let echoless = profile.is_some_and(|name| profile::card(Some(name)).is_ok_and(|c| c.engine == Engine::Famicom));
+        for mut fault in faults {
+            if let Fault::UnknownParam { takes, .. } = &mut fault && echoless { *takes = &SONG[..2]; }
+            self.blame_song(line, fault);
+        }
         // the echo is the card's to read: nes refuses it, snes steps it to the chip's 16 ms
         let echo = [("echo", delay), ("feedback", feedback), ("wet", wet)].into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))).collect();
         self.head = Some(Head { line, title, tempo: tempo.unwrap_or(0), profile: profile.map(Into::into), echo });
@@ -433,7 +439,7 @@ impl Copyist {
         if self.head.is_none() { self.errors.push(ScoreError { line: None, pattern: None, lane: None, at: None, fault: Fault::NoSong }); }
         self.errors.sort_by_key(|e| e.line);
         match self.head {
-            Some(head) if self.errors.is_empty() => Ok(Song { title: head.title, tempo: head.tempo, profile: head.profile, echo: head.echo, patterns: self.sheets.into_iter().map(|s| s.pattern).collect(), setlist }),
+            Some(head) if self.errors.is_empty() => Ok(Song { line: head.line, title: head.title, tempo: head.tempo, profile: head.profile, echo: head.echo, patterns: self.sheets.into_iter().map(|s| s.pattern).collect(), setlist }),
             _ => Err(self.errors),
         }
     }
@@ -751,6 +757,13 @@ mod tests {
             Fault::SecondPattern { first: 2 },
         ]);
         assert_eq!(faults("song \"t\" tempo 90\nlane pulse1\n  1: C4 x1\npattern a bars 1 grid 4\n  1: C4 x1\n  2: C4 x1\n"), [Fault::LaneOutsidePattern, Fault::NoteOutsideLane]);
+    }
+
+    #[test]
+    fn a_song_on_the_nes_is_never_offered_an_echo() {
+        let takes = |head: &str| faults(&format!("song \"t\" tempo 90 bpm 90{head}\n"));
+        for nes in [" profile nes", " profile nes-free"] { assert_eq!(takes(nes), [Fault::UnknownParam { directive: "song", key: "bpm".into(), takes: &["tempo", "profile"] }]); }
+        for open in [" profile snes", " profile gameboy"] { assert_eq!(takes(open), [Fault::UnknownParam { directive: "song", key: "bpm".into(), takes: &SONG }]); }
     }
 
     #[test]
