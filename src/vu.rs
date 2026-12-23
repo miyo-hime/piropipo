@@ -1,7 +1,5 @@
 use crate::listen::{peak_dbfs, round};
-use piropipo::profile;
-#[cfg(test)]
-use piropipo::render;
+use piropipo::{profile, render};
 use piropipo::score::{Pattern, Song};
 use serde_json::{Map, Value, json};
 use std::ops::Range;
@@ -87,17 +85,22 @@ impl Reading {
 }
 
 #[cfg(test)]
-pub fn read(song: &Song, samples: &[i16], plays: &[Range<usize>]) -> Reading { read_with(song, samples, samples, plays, render::sample_rate(song)) }
+pub fn read(song: &Song, samples: &[i16], plays: &[Range<usize>]) -> Reading { read_with(song, samples, None, samples, plays, render::sample_rate(song)) }
 
-// rms is measured on `samples` and peaks on `peaks`: on the snes, the stereo average and the louder channel
-pub fn read_with(song: &Song, samples: &[i16], peaks: &[i16], plays: &[Range<usize>], rate: u32) -> Reading {
+// rms is the mean power of what the wav holds, both channels of it on the snes; peaks are measured on `peaks`, the louder one
+pub fn read_with(song: &Song, samples: &[i16], stereo: Option<&[[i16; 2]]>, peaks: &[i16], plays: &[Range<usize>], rate: u32) -> Reading {
+    let level = |span: Range<usize>| {
+        let heard = match stereo { Some(stereo) => stereo.get(span.clone()).unwrap_or_default().as_flattened(), None => samples.get(span.clone()).unwrap_or_default() };
+        Level::of(heard, peaks.get(span).unwrap_or_default())
+    };
     let cues: Vec<(&Pattern, i8, &Range<usize>)> = song.setlist.iter().zip(plays).filter_map(|(cue, span)| Some((song.pattern(&cue.pattern)?, cue.shift, span))).collect();
     let sections = cues.iter().enumerate().map(|(i, &(pattern, shift, span))| {
         let play = cues.iter().take(i + 1).filter(|c| c.0.name == pattern.name).count();
         let plays = cues.iter().filter(|c| c.0.name == pattern.name).count();
-        let bars = (0..pattern.bars).map(|b| { let (from, to) = (edge(span, pattern.bars, b), edge(span, pattern.bars, b + 1)); Bar { bar: b + 1, at: seconds(from, rate), level: Level::of(samples.get(from..to).unwrap_or_default(), peaks.get(from..to).unwrap_or_default()) } }).collect();
+        let barline = |bar: u32| render::sample_in(rate, song.tempo, pattern, u64::from(bar) * u64::from(pattern.grid)).and_then(|at| usize::try_from(at).ok()).map_or_else(|| edge(span, pattern.bars, bar), |at| span.start + at);
+        let bars = (0..pattern.bars).map(|b| { let (from, to) = (barline(b), barline(b + 1)); Bar { bar: b + 1, at: seconds(from, rate), level: level(from..to) } }).collect();
         let lanes = pattern.lanes.iter().map(|l| (l.name.clone(), l.line)).collect();
-        Section { pattern: pattern.name.clone(), play, plays, shift, beats: pattern.beats, grid: pattern.grid, line: pattern.line, samples: span.clone(), rate, level: Level::of(samples.get(span.clone()).unwrap_or_default(), peaks.get(span.clone()).unwrap_or_default()), lanes, bars }
+        Section { pattern: pattern.name.clone(), play, plays, shift, beats: pattern.beats, grid: pattern.grid, line: pattern.line, samples: span.clone(), rate, level: level(span.clone()), lanes, bars }
     }).collect();
     let mut turnouts: Vec<Turnout> = Vec::new();
     for &(pattern, _, _) in &cues { if !turnouts.iter().any(|t| t.pattern == pattern.name) { turnouts.push(turnout(song, pattern)); } }
@@ -112,7 +115,7 @@ pub fn read_with(song: &Song, samples: &[i16], peaks: &[i16], plays: &[Range<usi
             }
         }
     }
-    Reading { rms: rms_dbfs(samples), sections, turnouts, whole }
+    Reading { rms: rms_dbfs(stereo.map_or(samples, |s| s.as_flattened())), sections, turnouts, whole }
 }
 
 fn turnout(song: &Song, pattern: &Pattern) -> Turnout {
@@ -148,7 +151,7 @@ mod tests {
 
     fn song(text: &str) -> Song { Song::parse(text).unwrap_or_else(|errors| panic!("the test score doesn't parse: {errors:?}")) }
 
-    const ROUNDS: &str = "song \"s\" tempo 120\npattern a bars 2 grid 4\nlane pulse1\n  1: C4 x8\npattern b bars 1 grid 4\nlane pulse1\n  1: C4 x2\n  3: - x2\nlane noise\n  1: C4 x4\nplay\n  a\n  b\n  a +2\n";
+    const ROUNDS: &str = "song \"s\" tempo 240\npattern a bars 2 grid 4\nlane pulse1\n  1: C4 x8\npattern b bars 1 grid 4\nlane pulse1\n  1: C4 x2\n  3: - x2\nlane noise\n  1: C4 x4\nplay\n  a\n  b\n  a +2\n";
 
     fn rounds() -> Reading {
         let mut samples = vec![16_384; 44_100];

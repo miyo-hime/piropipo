@@ -127,7 +127,7 @@ impl Stats {
     }
 }
 
-// `samples` is what the ears measure: the one channel, or on the snes the average of both. `stereo` is what the snes really wrote
+// `samples` is the one channel, or on the snes the average of both. `stereo` is what the snes really wrote, and what the ears measure there
 pub struct Take { pub samples: Vec<i16>, pub stereo: Option<Vec<[i16; 2]>>, pub rate: u32, pub stats: Stats, pub warnings: Vec<Remark>, pub rubs: Vec<Rub>, pub song: Song, pub plays: Vec<Range<usize>>, pub events: bool }
 
 impl Take {
@@ -243,7 +243,7 @@ pub fn answer(verb: &str, human: bool, detail: Detail, played: Result<(Option<Pa
     match played {
         Ok((output, mut take)) => {
             if detail == Detail::Everything {
-                let gauges = vu::read_with(&take.song, &take.samples, &take.peaks(), &take.plays, take.rate);
+                let gauges = vu::read_with(&take.song, &take.samples, take.stereo.as_deref(), &take.peaks(), &take.plays, take.rate);
                 take.stats.gauges = Some(gauges);
                 take.rubs = harmony::rubs(&take.song);
             }

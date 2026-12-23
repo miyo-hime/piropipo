@@ -350,7 +350,8 @@ beyond the lint, check measures the render - these are the ears:
   (`play` counts "the nth time this pattern plays", not the play-block line), its
   transpose, its `beats` and `grid`, the source `line` of its pattern header, its start
   and end in seconds and in exact wav samples, its `lanes` (each lane header's name and
-  source line, in written order), and per-bar rms/peak. `sounding_percent` gives each
+  source line, in written order), and per-bar rms/peak. on the snes rms is the mean power of
+  both channels, so panning a voice doesn't quieten it. `sounding_percent` gives each
   lane's sounding share per pattern and over the whole song. `--summary` cuts everything
   back to the headline plus warnings, in both json and `--human`, so the sections table
   goes with it.
