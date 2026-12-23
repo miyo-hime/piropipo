@@ -70,7 +70,8 @@ note. the grid is time resolution only; it has no effect on tempo.
   these with a `merged-notes` warning (advisory, never an error). to hear a retrigger,
   articulate it: a one-slot rest, a `vol` change, a `duty` flip, or a `fade` on the earlier
   note (effects DO restart per note). SNES voices key-on every note (the ADSR attack makes
-  the re-strike audible), so this warning never fires there.
+  the re-strike audible) unless the lane is `legato on`, which asks for the tie by name -
+  so this warning never fires there.
 
 ## rests
 

@@ -14,6 +14,8 @@ const WHOLE: &str = "song \"s\" tempo 255 profile snes\npattern p bars 1 grid 25
 
 const SPLIT: &str = "song \"s\" tempo 255 profile snes\npattern p bars 1 grid 255\nlane voice1 inst organ legato on\n  1.1: C4 x8\n  1.9: C4 x1\n";
 
+const SPILLS: &str = "song \"s\" tempo 255 profile snes\npattern p bars 1 grid 255\nlane voice1 inst organ legato on\n  1.1: C4 x8\n  1.9: E4 x3\n  1.12: - x244\n";
+
 // struck cold, head's decay drops the organ to an eighth and the sustain drains it by 1.2. tied in from tail it is past its decay and drains from full
 const WARMS_UP: &str = "song \"s\" tempo 120 profile snes\npattern head bars 1 grid 4\nlane voice1 inst organ legato on adsr 15,7,0,14\n  1: C4 x1\n  2: D4 x1\n  3: - x2\npattern tail bars 1 grid 4\nlane voice1 inst organ legato on\n  1: - x2\n  3: E4 x2\n";
 
@@ -78,10 +80,15 @@ fn a_silent_noise_never_holds_the_clock_against_one_you_hear() {
 
 #[test]
 fn a_legato_note_split_in_two_lets_go_when_the_whole_note_would() {
-    let (whole, split) = (wav("whole", &[], WHOLE), wav("split", &[], SPLIT));
+    assert!(remarks(&check(&[], SPLIT), "legato-fades").is_empty(), "a chain let go at its own key-off has not faded");
+    let (whole, split, spills) = (frames(&wav("whole", &[], WHOLE)), frames(&wav("split", &[], SPLIT)), frames(&wav("spills", &[], SPILLS)));
+    // slots at this tempo and grid run 118 samples and a bit: E4 starts on 945 and the rest on 1300
+    let low = frames(&wav("one-pitch", &[], &SPILLS.replace("E4", "C4")));
+    assert!(spills[945..1_044] != low[945..1_044], "the tie still moves up to E4");
     assert_eq!(whole.len(), split.len());
-    let strays = frames(&whole).iter().zip(frames(&split)).filter(|(a, b)| **a != *b).count();
-    assert!(whole == split, "C4 x8 tied into C4 x1 strays from C4 x9 on {strays} samples");
+    let strays = whole.iter().zip(&split).filter(|(a, b)| a != b).count();
+    let spilled = spills[1_300..].iter().filter(|f| **f != [0.0, 0.0]).count();
+    assert_eq!((strays, spilled), (0, 0), "samples where C4 x8 tied into C4 x1 strays from C4 x9, and samples C4 x8 tied into E4 x3 spills into the rest after it");
 }
 
 #[test]
@@ -98,8 +105,10 @@ fn a_loop_never_reports_a_fade_only_its_thrown_away_pass_heard() {
 #[test]
 fn a_lane_the_tie_carries_is_not_called_silent() {
     assert_eq!(remarks(&check(&[], CARRIED), "silent-lane").len(), 1, "from a cold chip head really is silent");
-    let muted = CARRIED.replace("legato on adsr 0,7,7,0", "legato on adsr 0,7,7,0 vol 0");
-    assert_eq!(remarks(&check(&["--loop"], &muted), "silent-lane").len(), 1, "a tie can't carry a lane at vol 0");
+    let muted = CARRIED.replace("legato on adsr 0,7,7,0", "legato on adsr 0,7,7,0 vol 0").replace("pattern tail", "lane voice2 inst organ vol 15\n  1: E4 x64\npattern tail");
+    let told = check(&["--loop"], &muted);
+    assert!(number(&told["stats"]["sections"][0]["peak_dbfs"]) > -18.0, "voice2 is loud all through head");
+    assert_eq!(remarks(&told, "silent-lane").iter().map(|r| (&r["pattern"], &r["lane"])).collect::<Vec<_>>(), [(&"head".into(), &"voice1".into())], "a tie can't carry a lane at vol 0, however loud the lane beside it");
     for (args, score, head) in [(&["--loop"][..], CARRIED.to_owned(), 0), (&[][..], format!("{CARRIED}play\n  tail\n  head\n"), 1)] {
         let told = check(args, &score);
         assert!(number(&told["stats"]["sections"][head]["peak_dbfs"]) > -18.0, "voice1 is all head plays, and it sounds");
@@ -122,22 +131,24 @@ fn a_vibrato_that_starts_after_the_key_off_is_refused() {
 
 #[test]
 fn a_vibrato_too_shallow_to_move_the_register_is_refused() {
-    let note = |marks: &str| format!("song \"s\" tempo 120 profile snes\npattern p bars 1 grid 4\nlane voice1 inst organ\n  1: D2 x1{marks}\n");
-    assert!(wav("one-cent", &[], &note(" vib 1ct 5hz")) != wav("steady", &[], &note("")), "one cent does move it, so it plays");
-    let told = check(&[], &note(" vib 0.1ct 5hz"));
-    let refused = remarks(&told, "vibrato-too-shallow");
-    assert!(told["ok"] == false && refused.len() == 1, "a tenth of a cent rounds to the register it started on: {told}");
-    assert_eq!((&refused[0]["lane"], &refused[0]["at"], &refused[0]["line"]), (&"voice1".into(), &"1.1".into(), &4.into()));
-    assert!(refused[0]["message"].as_str().is_some_and(|m| m.contains("vib")), "{}", refused[0]);
+    let note = |pitch: &str, marks: &str| format!("song \"s\" tempo 120 profile snes\npattern p bars 1 grid 4\nlane voice1 inst organ\n  1: {pitch} x1{marks}\n");
+    // no one depth in cents divides these: 0.3 turns A5's register from 7209 to 7210, and 0.5 leaves C#2's on 568
+    for (pitch, cents) in [("D2", "1"), ("A5", "0.3")] { assert!(wav("shallow", &[], &note(pitch, &format!(" vib {cents}ct 5hz"))) != wav("steady", &[], &note(pitch, "")), "{cents}ct does move {pitch}, so it plays"); }
+    let told = [("D2", "0.1"), ("C#2", "0.5")].map(|(pitch, cents)| (pitch, cents, check(&[], &note(pitch, &format!(" vib {cents}ct 5hz")))));
+    let slipped: Vec<_> = told.iter().filter(|(_, _, t)| t["ok"] == true || remarks(t, "vibrato-too-shallow").len() != 1).map(|(pitch, cents, _)| (pitch, cents)).collect();
+    assert!(slipped.is_empty(), "these round to the register they started on and still pass: {slipped:?}");
+    for refused in told.iter().flat_map(|(_, _, t)| remarks(t, "vibrato-too-shallow")) {
+        assert_eq!((&refused["lane"], &refused["at"], &refused["line"]), (&"voice1".into(), &"1.1".into(), &4.into()));
+        assert!(refused["message"].as_str().is_some_and(|m| m.contains("vib")), "{refused}");
+    }
 }
 
 #[test]
-fn a_tail_cut_off_at_ten_seconds_is_marked_capped_true() {
+fn a_tail_says_whether_ten_seconds_capped_it() {
     let tail = |score: &str| check(&[], score)["stats"]["chip"]["tail"].clone();
-    assert_ne!(tail(&ENDLESS.replace("feedback 100", "feedback 0"))["capped"], true, "one repeat rings out on its own");
-    let endless = tail(ENDLESS);
-    assert_eq!(number(&endless["ms"]), 10_000.0);
-    assert_eq!(endless["capped"], true, "stats.chip.tail.capped should say the measuring stopped, not the ringing: {endless}");
+    let (brief, endless) = (tail(&ENDLESS.replace("feedback 100", "feedback 0")), tail(ENDLESS));
+    assert!(number(&brief["ms"]) < 10_000.0 && number(&endless["ms"]) == 10_000.0, "{brief} {endless}");
+    assert_eq!((&brief["capped"], &endless["capped"]), (&Value::Bool(false), &Value::Bool(true)), "stats.chip.tail.capped is always there, and true when the measuring stopped before the ringing did");
 }
 
 #[test]
@@ -203,9 +214,13 @@ mod fenced {
         assert!(out.status.success(), "{why}: {args:?} under {fence:?} ended with {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
     }
 
+    // two lanes on two clocks taking turns slot by slot: never a clash, and nothing to skip for having one lane or one clock
     fn shelf(notes: u32) -> String {
-        let hits: String = (0..notes).map(|n| format!("  {}.{}: C7 x1\n", n / 255 + 1, n % 255 + 1)).collect();
-        format!("song \"s\" tempo 120 profile snes\n{SHELVED}pattern shelf bars {} grid 255\nlane voice2 inst noise\n{hits}", notes.div_ceil(255))
+        let lanes: String = [(2, "C7"), (3, "C2")].iter().map(|(voice, pitch)| {
+            let hits: String = (voice - 2..notes).step_by(2).map(|n| format!("  {}.{}: {pitch} x1\n", n / 255 + 1, n % 255 + 1)).collect();
+            format!("lane voice{voice} inst noise\n{hits}")
+        }).collect();
+        format!("song \"s\" tempo 120 profile snes\n{SHELVED}pattern shelf bars {} grid 255\n{lanes}", notes.div_ceil(255))
     }
 
     // the two megabyte name is cloned into every clash and every event, which is what makes either list worth gigabytes
@@ -222,7 +237,7 @@ mod fenced {
     fn a_shelf_of_noise_is_audited_in_seconds_not_minutes() {
         let fence = ["MemoryMax=2G", "RuntimeMaxSec=20"];
         survives(&fence, &["--summary"], &shelf(1 << 10), "a short shelf is quick");
-        survives(&fence, &["--summary"], &shelf(1 << 17), "128k noises on one unplayed lane should take under 20 s");
+        survives(&fence, &["--summary"], &shelf(1 << 17), "128k noises across two unplayed lanes should take under 20 s");
     }
 
     #[test]
@@ -244,12 +259,16 @@ mod fenced {
 // these two are green from the start: they hold the line the snes merge drew through merged-notes, silent on snes and loud on nes
 #[test]
 fn back_to_back_snes_notes_never_warn_of_a_merge() {
-    let told = check(&[], "song \"s\" tempo 120 profile snes\npattern p bars 1 grid 4\nlane voice1 inst organ\n  1: C4 x2\n  3: C4 x2\n");
-    assert!(told["ok"] == true && remarks(&told, "merged-notes").is_empty(), "every snes note is struck: {told}");
+    for inst in ["organ", "organ legato on", "kit", "noise"] {
+        let told = check(&[], &format!("song \"s\" tempo 120 profile snes\npattern p bars 1 grid 4\nlane voice1 inst {inst}\n  1: C4 x2\n  3: C4 x2\n"));
+        assert!(told["ok"] == true && remarks(&told, "merged-notes").is_empty(), "{inst}: {told}");
+    }
 }
 
 #[test]
 fn back_to_back_nes_notes_still_warn_of_a_merge() {
-    let told = check(&[], "song \"s\" tempo 120 profile nes\npattern p bars 1 grid 4\nlane pulse1\n  1: C4 x2\n  3: C4 x2\n");
-    assert!(told["ok"] == true && remarks(&told, "merged-notes").len() == 1, "the nes holds straight through: {told}");
+    for profile in ["", " profile nes", " profile nes-free"] {
+        let told = check(&[], &format!("song \"s\" tempo 120{profile}\npattern p bars 1 grid 4\nlane pulse1\n  1: C4 x2\n  3: C4 x2\n"));
+        assert!(told["ok"] == true && remarks(&told, "merged-notes").len() == 1, "`{profile}` holds straight through: {told}");
+    }
 }
